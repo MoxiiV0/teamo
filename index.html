@@ -38,12 +38,15 @@
    Cómo funciona:
    - La foto se muestrea en una rejilla de celdas del tamaño justo de
      la palabra, tocándose entre sí (sin huecos).
-   - Vista completa: se arma un mapa nítido una sola vez. Las palabras
-     salen de una plantilla de una celda repetida como patrón (sin
-     costuras) y el color es la foto suavizada multiplicada encima.
-     Mover y ampliar hasta ~1.7x es solo copiar ese mapa: instantáneo.
+   - Vista general: se arma un mapa nítido una sola vez. Las palabras
+     salen de una plantilla de una celda repetida como patrón (se solapan
+     un poco, sin huecos) y el color es la foto suavizada multiplicada
+     encima. Se guarda una copia suavizada del mapa y se usa hasta 2x:
+     a ese tamaño las palabras son tan pequeñas que el hueco del espacio
+     se veía como rayas oscuras. Mover y ampliar es solo copiar el mapa.
    - Al acercarte más, se dibujan solo las palabras visibles a la
-     resolución real de la pantalla: siempre nítidas, nunca ampliadas.
+     resolución real de la pantalla (nítidas, nunca ampliadas) sobre la
+     foto tenue: así los huecos entre palabras nunca son negros.
 ================================================================== */
 const PHRASE   = "Te amo";
 const FONT     = "Arial, 'Liberation Sans', Helvetica, sans-serif";
@@ -51,10 +54,13 @@ const BG       = "#060208";
 const MAXDPR   = 2;          // nitidez máxima (2x)
 const MAX_CELLS = 160000;    // tope de palabras (más detalle = más lento)
 const MAX_ZOOM  = 24;        // zoom máximo respecto a "encajar en pantalla"
-const OVERVIEW_ZOOM = 1.7;   // hasta aquí se usa el mapa pre-renderizado (2x: sobra resolución)
+const MAP_ZOOM  = 2.0;       // hasta aquí se usa el mapa suavizado (las palabras aún no se leen)
+const SOFT_BLUR = 0.20;      // suavizado del mapa (fracción del ancho de celda)
+const BACKDROP  = 0.45;      // al acercarse: la foto tenue detrás de las palabras (sin huecos negros)
+const GAIN      = 1.12;      // la foto original es un poco más luminosa que el mosaico
 const TAP_ZOOM  = 5;         // zoom del doble clic
-const V_FILL    = 1.0;       // 1: filas justo tocándose
-const H_FILL    = 1.0;       // 1: las palabras se tocan (sin huecos verticales)
+const V_FILL    = 0.90;      // <1: las filas se solapan un poco (sin huecos horizontales)
+const H_FILL    = 1.10;      // >1: las palabras se solapan un poco (sin huecos verticales)
 let   TEXT_STROKE = 0.05;    // engorda la letra un poco (em): más luz, como la foto
 const CANDIDATES = ["foto.jpg", "foto.jpeg", "foto.png", "foto.webp"];
 
@@ -70,6 +76,10 @@ const overview = document.createElement("canvas");
 const octx     = overview.getContext("2d", { willReadFrequently: true, alpha: false });
 let overviewReady = false;
 const overviewView = { sx: 1, sy: 1, ox: 0, oy: 0 };   // px del mapa por px de foto, y origen
+/* copia suavizada para la vista completa: las palabras son tan pequeñas
+   que el hueco del espacio entre "Te" y "amo" se veía como rayas negras */
+const overviewSoft = document.createElement("canvas");
+const softView = { k: 1, ox: 0, oy: 0 };               // k: px de pantalla por px del mapa
 let colorField = null;                                  // 1 px por celda con el color medio
 
 /* último cuadro nítido, para la vista previa mientras se mueve */
@@ -130,7 +140,9 @@ function sampleColors(im, cols, rows) {
       }
       if (!n) n = 1;
       const i = r * cols + c;
-      const rr = Math.round(R / n), gg = Math.round(G / n), bb = Math.round(B / n);
+      const rr = Math.min(255, Math.round(R / n * GAIN));
+      const gg = Math.min(255, Math.round(G / n * GAIN));
+      const bb = Math.min(255, Math.round(B / n * GAIN));
       rgb[i * 3] = rr; rgb[i * 3 + 1] = gg; rgb[i * 3 + 2] = bb;
       colors[i] = `rgb(${rr},${gg},${bb})`;
     }
@@ -150,7 +162,8 @@ function buildGrid(im) {
   const desc = (m.actualBoundingBoxDescent || 0) / 100;
   const visH = Math.max(0.3, asc + desc);                      // alto visible por px de letra
 
-  /* celdas que se tocan: cw = unit*fs/H_FILL, ch = visH*fs*V_FILL */
+  /* celdas un poco más pequeñas que la palabra: así se solapan y no
+     queda ninguna rendija oscura entre una palabra y la siguiente */
   const ratio = (Vh / Vw) * (unit / H_FILL) / (visH * V_FILL);
   const cols  = Math.max(8, Math.round(Math.sqrt(MAX_CELLS / ratio)));
   const rows  = Math.max(1, Math.round(cols * ratio));
@@ -158,7 +171,7 @@ function buildGrid(im) {
   const fs = cw * H_FILL / unit;
 
   const { colors, rgb } = sampleColors(im, cols, rows);
-  grid = { Vw, Vh, cols, rows, cw, ch, fs, asc, colors, rgb };
+  grid = { Vw, Vh, cols, rows, cw, ch, fs, asc, desc, visH, unit, colors, rgb };
 
   /* campo de color: una imagen de cols × rows px (1 px por celda) */
   colorField = document.createElement("canvas");
@@ -239,7 +252,6 @@ function drawCells(c2, s, ox, oy, W, H) {
 /* ---------- mapa nítido de la vista encajada ---------- */
 const OVERVIEW_MAXPX = 8000000;   // tope de memoria del mapa (px)
 const OVERVIEW_SS    = 2;         // supermuestreo del mapa (se reduce al mostrar)
-const OVERVIEW_FILL  = 1.06;      // la palabra llena un pelín más que su celda (sin huecos)
 
 function renderOverview() {
   if (!grid) return;
@@ -258,22 +270,34 @@ function renderOverview() {
   const tx = (w - g.Vw * fitScale) / 2, ty = (h - g.Vh * fitScale) / 2;
   const ox = tx * dpr * SS, oy = ty * dpr * SS;
 
-  /* plantilla de una celda: "Te amo" en blanco sobre negro */
+  /* plantilla de una celda: "Te amo" en blanco sobre negro, con la misma
+     geometría que el dibujo nítido. Se dibujan también las copias vecinas
+     para que el solape entre palabras quede igual que al acercarse. */
   const tile = document.createElement("canvas");
   tile.width = cw; tile.height = ch;
   const tc = tile.getContext("2d", { willReadFrequently: true });
   tc.fillStyle = "#000"; tc.fillRect(0, 0, cw, ch);
-  const unit = g.cw / g.fs, visH = g.ch / g.fs;
-  const fs = Math.max(cw / unit, ch / visH * OVERVIEW_FILL);
-  tc.font = `700 ${fs}px ${FONT}`;
+  const fsT = g.fs * sx;                       // px de letra en el mapa
+  const base = g.asc * fsT;                    // línea base (en unidades de x)
+  tc.setTransform(1, 0, 0, sy / sx, 0, 0);
+  tc.font = `700 ${fsT}px ${FONT}`;
   tc.textAlign = "left"; tc.textBaseline = "alphabetic";
   tc.fillStyle = "#fff"; tc.strokeStyle = "#fff"; tc.lineJoin = "round";
-  const sw = TEXT_STROKE * fs;
+  const sw = TEXT_STROKE * fsT;
   if (sw > 0) tc.lineWidth = sw;
-  const bx = (cw - unit * fs) / 2;
-  const by = (ch - visH * fs) / 2 + g.asc * fs;
-  tc.fillText(PHRASE, bx, by);
-  if (sw > 0) tc.strokeText(PHRASE, bx, by);
+  /* cada palabra mide más que su celda (H_FILL > 1): el trozo que invade
+     la celda siguiente se dibuja aquí como copia de la celda anterior, y
+     las copias verticales hacen lo mismo entre filas. Así el patrón
+     repetido es idéntico al dibujo nítido: sin rendijas entre palabras. */
+  for (let j = -1; j <= 0; j++) {
+    const y = (base + j * ch) * sx / sy;
+    for (let i = -1; i <= 0; i++) {
+      const x = i * cw;
+      tc.fillText(PHRASE, x, y);
+      if (sw > 0) tc.strokeText(PHRASE, x, y);
+    }
+  }
+  tc.setTransform(1, 0, 0, 1, 0, 0);
 
   overview.width = W; overview.height = H;
   octx.setTransform(1, 0, 0, 1, 0, 0);
@@ -295,6 +319,24 @@ function renderOverview() {
   octx.globalCompositeOperation = "source-over";
 
   overviewView.sx = sx; overviewView.sy = sy; overviewView.ox = ox; overviewView.oy = oy;
+
+  /* copia suavizada del mapa: borra las rayas que deja el hueco del espacio
+     entre "Te" y "amo" cuando la letra es tan pequeña que no se lee */
+  overviewSoft.width = W; overviewSoft.height = H;
+  const soft = overviewSoft.getContext("2d", { willReadFrequently: true, alpha: false });
+  soft.setTransform(1, 0, 0, 1, 0, 0);
+  soft.fillStyle = BG;
+  soft.fillRect(0, 0, W, H);
+  soft.imageSmoothingEnabled = true;
+  soft.imageSmoothingQuality = "high";
+  const blurPx = Math.max(0.5, SOFT_BLUR * cw);
+  soft.filter = `blur(${blurPx}px)`;
+  soft.drawImage(overview, 0, 0);
+  soft.filter = "none";
+  softView.k = fitScale * dpr * SS;
+  softView.ox = ox;
+  softView.oy = oy;
+
   overviewReady = true;
 }
 
@@ -310,20 +352,28 @@ function renderView() {
   ctx.fillStyle = BG;
   ctx.fillRect(0, 0, W, H);
 
-  if (overviewReady && view.scale / fitScale <= OVERVIEW_ZOOM) {
-    /* mapa pre-renderizado (barato) */
-    const kx = (view.scale * dpr) / overviewView.sx;
-    const ky = (view.scale * dpr) / overviewView.sy;
-    const bx = view.tx * dpr - overviewView.ox * kx;
-    const by = view.ty * dpr - overviewView.oy * ky;
-    ctx.setTransform(kx, 0, 0, ky, bx, by);
+  const z = view.scale / fitScale;
+  if (overviewReady && z <= MAP_ZOOM) {
+    /* vista general: mapa suavizado (sin rayas entre palabras) */
+    const k = (view.scale * dpr) / softView.k;
+    ctx.setTransform(k, 0, 0, k, view.tx * dpr - softView.ox * k, view.ty * dpr - softView.oy * k);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(overview, 0, 0);
+    ctx.drawImage(overviewSoft, 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   } else {
-    /* vectorial: solo las palabras visibles, a resolución de pantalla */
-    drawCells(ctx, view.scale * dpr, view.tx * dpr, view.ty * dpr, W, H);
+    /* vectorial: solo las palabras visibles, a resolución de pantalla.
+       La foto tenue de fondo evita que los huecos entre palabras sean negros */
+    const s = view.scale * dpr, ox = view.tx * dpr, oy = view.ty * dpr;
+    ctx.save();
+    ctx.setTransform(s, 0, 0, s, ox, oy);
+    ctx.globalAlpha = BACKDROP;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(colorField, 0, 0, grid.cols, grid.rows, 0, 0, grid.Vw, grid.Vh);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    drawCells(ctx, s, ox, oy, W, H);
   }
 
   /* guardar como frame para la vista previa */
@@ -360,7 +410,7 @@ function drawPreview() {
 let previewRaf = 0, crispTimer = 0;
 function onViewChanged() {
   if (!grid) return;
-  if (overviewReady && view.scale / fitScale <= OVERVIEW_ZOOM) {
+  if (overviewReady && view.scale / fitScale <= MAP_ZOOM) {
     clearTimeout(crispTimer); crispTimer = 0;
     if (previewRaf) { cancelAnimationFrame(previewRaf); previewRaf = 0; }
     renderView();                 // solo un blit: instantáneo
