@@ -56,11 +56,11 @@ const MAX_CELLS = 160000;    // tope de palabras (más detalle = más lento)
 const MAX_ZOOM  = 24;        // zoom máximo respecto a "encajar en pantalla"
 const MAP_ZOOM  = 2.0;       // hasta aquí se usa el mapa suavizado (las palabras aún no se leen)
 const SOFT_BLUR = 0.20;      // suavizado del mapa (fracción del ancho de celda)
-const BACKDROP  = 0.45;      // al acercarse: la foto tenue detrás de las palabras (sin huecos negros)
+const BACKDROP  = 0.50;      // al acercarse: la foto tenue detrás de las palabras (sin huecos negros)
 const GAIN      = 1.12;      // la foto original es un poco más luminosa que el mosaico
 const TAP_ZOOM  = 5;         // zoom del doble clic
 const V_FILL    = 0.90;      // <1: las filas se solapan un poco (sin huecos horizontales)
-const H_FILL    = 1.10;      // >1: las palabras se solapan un poco (sin huecos verticales)
+const H_FILL    = 1.0;       // 1: las palabras se tocan justo (sin solaparse ni dejar hueco)
 let   TEXT_STROKE = 0.05;    // engorda la letra un poco (em): más luz, como la foto
 const CANDIDATES = ["foto.jpg", "foto.jpeg", "foto.png", "foto.webp"];
 
