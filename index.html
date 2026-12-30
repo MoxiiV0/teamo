@@ -1,538 +1,249 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%E2%9D%A4%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#060208">
+<meta name="robots" content="noindex,noarchive,noimageindex">
 <title>Te amo</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ff779d' d='M16 29C-15 10 9 -3 16 8C23 -3 47 10 16 29'/%3E%3C/svg%3E">
 <style>
-  html, body {
-    margin: 0; height: 100%; background: #060208; overflow: hidden;
-    overscroll-behavior: none;
-  }
-  canvas {
-    display: block; width: 100vw; height: 100vh;
-    touch-action: none; cursor: grab;
-    opacity: 0; transition: opacity .9s ease;
-    -webkit-user-select: none; user-select: none;
-  }
-  canvas.in { opacity: 1; }
-  canvas.drag { cursor: grabbing; }
-  #hint {
-    position: fixed; inset: 0; display: none;
-    align-items: center; justify-content: center;
-    padding: 24px; text-align: center;
-    color: #4a2b33; font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
+  html,body {margin:0;background:#060208;overflow:hidden;overscroll-behavior:none}
+  canvas {display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;user-select:none;
+    cursor:grab;opacity:0;transition:opacity .75s ease;-webkit-touch-callout:none}
+  canvas.ready {opacity:1}
+  canvas:active {cursor:grabbing}
+  @media(prefers-reduced-motion:reduce){canvas{transition:none}}
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
-<div id="hint"></div>
+<canvas aria-label="Retrato dibujado con palabras Te amo" role="img"></canvas>
 <script>
-/* ================================================================
-   Solo el mosaico: la foto dibujada con la palabra "Te amo".
-   Sin interfaz. Rueda del ratón / pinza = zoom; arrastrar = mover;
-   doble clic o doble toque = acercar / alejar; teclas + - 0.
-
-   Cómo funciona:
-   - La foto se muestrea en una rejilla de celdas del tamaño justo de
-     la palabra, tocándose entre sí (sin huecos).
-   - Vista general: se arma un mapa nítido una sola vez. Las palabras
-     salen de una plantilla de una celda repetida como patrón (se solapan
-     un poco, sin huecos) y el color es la foto suavizada multiplicada
-     encima. Se guarda una copia suavizada del mapa y se usa hasta 2x:
-     a ese tamaño las palabras son tan pequeñas que el hueco del espacio
-     se veía como rayas oscuras. Mover y ampliar es solo copiar el mapa.
-   - Al acercarte más, se dibujan solo las palabras visibles a la
-     resolución real de la pantalla (nítidas, nunca ampliadas) sobre la
-     foto tenue: así los huecos entre palabras nunca son negros.
-================================================================== */
-const PHRASE   = "Te amo";
-const FONT     = "Arial, 'Liberation Sans', Helvetica, sans-serif";
-const BG       = "#060208";
-const MAXDPR   = 2;          // nitidez máxima (2x)
-const MAX_CELLS = 160000;    // tope de palabras (más detalle = más lento)
-const MAX_ZOOM  = 24;        // zoom máximo respecto a "encajar en pantalla"
-const MAP_ZOOM  = 2.0;       // hasta aquí se usa el mapa suavizado (las palabras aún no se leen)
-const SOFT_BLUR = 0.20;      // suavizado del mapa (fracción del ancho de celda)
-const BACKDROP  = 0.50;      // al acercarse: la foto tenue detrás de las palabras (sin huecos negros)
-const GAIN      = 1.12;      // la foto original es un poco más luminosa que el mosaico
-const TAP_ZOOM  = 5;         // zoom del doble clic
-const V_FILL    = 0.90;      // <1: las filas se solapan un poco (sin huecos horizontales)
-const H_FILL    = 1.0;       // 1: las palabras se tocan justo (sin solaparse ni dejar hueco)
-let   TEXT_STROKE = 0.05;    // engorda la letra un poco (em): más luz, como la foto
-const CANDIDATES = ["foto.jpg", "foto.jpeg", "foto.png", "foto.webp"];
-
-const canvas = document.getElementById("c");
-const ctx    = canvas.getContext("2d", { willReadFrequently: true, alpha: false });
-const hint   = document.getElementById("hint");
-
-const sampler = document.createElement("canvas");
-const sctx    = sampler.getContext("2d", { willReadFrequently: true });
-
-/* mapa nítido de la vista completa (encajada) */
-const overview = document.createElement("canvas");
-const octx     = overview.getContext("2d", { willReadFrequently: true, alpha: false });
-let overviewReady = false;
-const overviewView = { sx: 1, sy: 1, ox: 0, oy: 0 };   // px del mapa por px de foto, y origen
-/* copia suavizada para la vista completa: las palabras son tan pequeñas
-   que el hueco del espacio entre "Te" y "amo" se veía como rayas negras */
-const overviewSoft = document.createElement("canvas");
-const softView = { k: 1, ox: 0, oy: 0 };               // k: px de pantalla por px del mapa
-let colorField = null;                                  // 1 px por celda con el color medio
-
-/* último cuadro nítido, para la vista previa mientras se mueve */
-const frame = document.createElement("canvas");
-const fctx  = frame.getContext("2d", { willReadFrequently: true, alpha: false });
-const frameView = { scale: 1, tx: 0, ty: 0, dpr: 1 };
-
-let grid = null;           // rejilla de palabras
-let fitScale = 1;          // escala (px CSS por px de foto) al encajar
-const view = { scale: 1, tx: 0, ty: 0 };
-
-/* ---------- carga de la foto ---------- */
-function loadFirst(list) {
-  return new Promise(resolve => {
-    let i = 0;
-    const next = () => {
-      if (i >= list.length) return resolve(null);
-      const im = new Image();
-      im.onload  = () => resolve(im);
-      im.onerror = () => { i++; next(); };
-      im.src = list[i];
-    };
-    next();
-  });
+"use strict";
+const WORD="Te amo", FONT="Arial, 'Liberation Sans', Helvetica, sans-serif";
+const MAX_CELLS=160000, MAXDPR=2, H_FILL=1, V_FILL=.90, TEXT_STROKE=.05;
+const GAIN=1.12, MAX_ZOOM=24, BG="#060208";
+const canvas=document.querySelector("canvas"), ctx=canvas.getContext("2d",{alpha:false});
+const photo=new Image();
+let cols,rows,cw,ch,ascent,colorField,overview,overviewSoft,ink;
+let w,h,dpr,fitScale,scale,x,y,raf=0;
+const pointers=new Map();
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+function surface(width,height){
+  const layer=document.createElement("canvas");
+  layer.width=width;
+  layer.height=height;
+  return layer.getContext("2d",{alpha:false});
 }
-
-/* ---------- muestreo: color promedio real de cada celda ---------- */
-function sampleColors(im, cols, rows) {
-  const iw = im.naturalWidth, ih = im.naturalHeight;
-  const MAXPX = 4000000;                       // la foto de trabajo no pasa de 4 Mpx
-  const s  = Math.min(1, Math.sqrt(MAXPX / (iw * ih)));
-  const sw = Math.max(cols, Math.round(iw * s));
-  const sh = Math.max(rows, Math.round(ih * s));
-
-  sampler.width = sw; sampler.height = sh;
-  sctx.clearRect(0, 0, sw, sh);
-  sctx.imageSmoothingEnabled = true;
-  sctx.imageSmoothingQuality = "high";
-  sctx.drawImage(im, 0, 0, sw, sh);
-  const data = sctx.getImageData(0, 0, sw, sh).data;
-
-  const xs = new Int32Array(cols + 1), ys = new Int32Array(rows + 1);
-  for (let i = 0; i <= cols; i++) xs[i] = Math.min(sw, Math.round(i * sw / cols));
-  for (let j = 0; j <= rows; j++) ys[j] = Math.min(sh, Math.round(j * sh / rows));
-
-  const colors = new Array(cols * rows);
-  const rgb    = new Uint8Array(cols * rows * 3);
-  for (let r = 0; r < rows; r++) {
-    const y0 = ys[r], y1 = Math.max(ys[r + 1], y0 + 1);
-    for (let c = 0; c < cols; c++) {
-      const x0 = xs[c], x1 = Math.max(xs[c + 1], x0 + 1);
-      let R = 0, G = 0, B = 0, n = 0;
-      for (let y = y0; y < y1 && y < sh; y++) {
-        let idx = (y * sw + x0) * 4;
-        for (let x = x0; x < x1 && x < sw; x++, idx += 4) {
-          R += data[idx]; G += data[idx + 1]; B += data[idx + 2]; n++;
-        }
-      }
-      if (!n) n = 1;
-      const i = r * cols + c;
-      const rr = Math.min(255, Math.round(R / n * GAIN));
-      const gg = Math.min(255, Math.round(G / n * GAIN));
-      const bb = Math.min(255, Math.round(B / n * GAIN));
-      rgb[i * 3] = rr; rgb[i * 3 + 1] = gg; rgb[i * 3 + 2] = bb;
-      colors[i] = `rgb(${rr},${gg},${bb})`;
-    }
+function lettering(c){
+  c.font=`bold 100px ${FONT}`;
+  c.textBaseline="alphabetic";
+  c.lineJoin="round";
+  c.lineWidth=100*TEXT_STROKE;
+  c.fillStyle=c.strokeStyle="#fff";
+}
+function buildGrid(){
+  lettering(ctx);
+  const m=ctx.measureText(WORD);
+  cw=m.width*H_FILL;
+  ascent=m.actualBoundingBoxAscent||72;
+  const height=Math.max(100,ascent+(m.actualBoundingBoxDescent||0));
+  ch=height*V_FILL;
+  ascent+=(ch-ascent-(m.actualBoundingBoxDescent||0))/2;
+  const ratio=photo.naturalHeight/photo.naturalWidth*cw/ch;
+  cols=Math.max(1,Math.round(Math.sqrt(MAX_CELLS/ratio)));
+  rows=Math.floor(MAX_CELLS/cols);
+  // Una muestra por celda. La composición evita leer píxeles de file://.
+  const sample=surface(cols,rows);
+  sample.imageSmoothingQuality="high";
+  sample.drawImage(photo,0,0,cols,rows);
+  sample.globalCompositeOperation="lighter";
+  sample.globalAlpha=GAIN-1;
+  sample.drawImage(photo,0,0,cols,rows);
+  colorField=sample.canvas;
+}
+function buildOverview(){
+  const stride=clamp(Math.round(fitScale*photo.naturalWidth*dpr*2/cols),7,
+    Math.floor(Math.sqrt(8000000*cw/ch/(rows*cols))));
+  const width=cols*stride, height=rows*Math.max(2,Math.round(stride*ch/cw));
+  const tile=surface(stride*4,Math.ceil(stride*4*ch/cw));
+  tile.fillStyle="#ccc";
+  tile.fillRect(0,0,tile.canvas.width,tile.canvas.height);
+  tile.scale(tile.canvas.width/cw,tile.canvas.height/ch);
+  lettering(tile);
+  for(let j=-1;j<=1;j++){
+    tile.fillText(WORD,0,ascent+j*ch);
+    tile.strokeText(WORD,0,ascent+j*ch);
   }
-  return { colors, rgb };
-}
-
-/* ---------- rejilla de palabras ---------- */
-function buildGrid(im) {
-  const Vw = im.naturalWidth, Vh = im.naturalHeight;
-
-  ctx.font = `700 100px ${FONT}`;
-  ctx.textBaseline = "alphabetic";
-  const m = ctx.measureText(PHRASE);
-  const unit = (m.width || 344) / 100;                         // ancho por px de letra
-  const asc  = (m.actualBoundingBoxAscent  || 72) / 100;
-  const desc = (m.actualBoundingBoxDescent || 0) / 100;
-  const visH = Math.max(0.3, asc + desc);                      // alto visible por px de letra
-
-  /* celdas un poco más pequeñas que la palabra: así se solapan y no
-     queda ninguna rendija oscura entre una palabra y la siguiente */
-  const ratio = (Vh / Vw) * (unit / H_FILL) / (visH * V_FILL);
-  const cols  = Math.max(8, Math.round(Math.sqrt(MAX_CELLS / ratio)));
-  const rows  = Math.max(1, Math.round(cols * ratio));
-  const cw = Vw / cols, ch = Vh / rows;
-  const fs = cw * H_FILL / unit;
-
-  const { colors, rgb } = sampleColors(im, cols, rows);
-  grid = { Vw, Vh, cols, rows, cw, ch, fs, asc, desc, visH, unit, colors, rgb };
-
-  /* campo de color: una imagen de cols × rows px (1 px por celda) */
-  colorField = document.createElement("canvas");
-  colorField.width = cols; colorField.height = rows;
-  const cctx = colorField.getContext("2d", { willReadFrequently: true });
-  const img = cctx.createImageData(cols, rows);
-  const d = img.data;
-  for (let i = 0, n = cols * rows; i < n; i++) {
-    d[i * 4] = rgb[i * 3]; d[i * 4 + 1] = rgb[i * 3 + 1]; d[i * 4 + 2] = rgb[i * 3 + 2]; d[i * 4 + 3] = 255;
+  const map=surface(width,height);
+  const pattern=map.createPattern(tile.canvas,"repeat");
+  const rowStep=height/rows;
+  // Desfasar los espacios evita una columna oscura cada seis letras.
+  pattern.setTransform(new DOMMatrix([stride/tile.canvas.width,0,
+    .38*stride/tile.canvas.height,rowStep/tile.canvas.height,0,0]));
+  map.fillStyle=pattern;
+  map.fillRect(0,0,width,height);
+  map.globalCompositeOperation="multiply";
+  map.imageSmoothingQuality="high";
+  map.drawImage(colorField,0,0,width,height);
+  overview=map.canvas;
+  const soft=surface(width,height);
+  soft.drawImage(overview,0,0);
+  if("filter" in soft){
+    soft.filter=`blur(${.20*stride}px)`;
+    soft.drawImage(overview,0,0);
+    soft.filter="none";
+  }else{
+    const small=surface(cols,rows);
+    small.drawImage(overview,0,0,cols,rows);
+    soft.drawImage(small.canvas,0,0,width,height);
   }
-  cctx.putImageData(img, 0, 0);
+  overviewSoft=soft.canvas;
 }
-
-/* ---------- vista ---------- */
-function fitView() {
-  const w = window.innerWidth, h = window.innerHeight;
-  fitScale = Math.min(w / grid.Vw, h / grid.Vh);
-  view.scale = fitScale;
-  view.tx = (w - grid.Vw * fitScale) / 2;
-  view.ty = (h - grid.Vh * fitScale) / 2;
+function constrain(){
+  const width=scale*photo.naturalWidth, height=scale*photo.naturalHeight;
+  x=width<=w?(w-width)/2:clamp(x,w-width,0);
+  y=height<=h?(h-height)/2:clamp(y,h-height,0);
 }
-
-function clampView() {
-  const w = window.innerWidth, h = window.innerHeight;
-  const sw = grid.Vw * view.scale, sh = grid.Vh * view.scale;
-  view.tx = sw <= w ? (w - sw) / 2 : Math.min(0, Math.max(w - sw, view.tx));
-  view.ty = sh <= h ? (h - sh) / 2 : Math.min(0, Math.max(h - sh, view.ty));
-}
-
-function zoomAt(cx, cy, factor) {
-  const old = view.scale;
-  let ns = old * factor;
-  ns = Math.max(fitScale, Math.min(fitScale * MAX_ZOOM, ns));
-  if (ns === old) return;
-  const k = ns / old;
-  view.tx = cx - (cx - view.tx) * k;
-  view.ty = cy - (cy - view.ty) * k;
-  view.scale = ns;
-  clampView();
-}
-
-function toggleZoom(cx, cy) {
-  if (view.scale > fitScale * 1.6) fitView();
-  else zoomAt(cx, cy, fitScale * TAP_ZOOM / view.scale);
-}
-
-/* ---------- dibujo de palabras (vectorial, nítido) ---------- */
-function drawCells(c2, s, ox, oy, W, H) {
-  const g = grid;
-  const c0 = Math.max(0, Math.floor(-ox / (s * g.cw)));
-  const c1 = Math.min(g.cols - 1, Math.floor((W - ox) / (s * g.cw)));
-  const r0 = Math.max(0, Math.floor(-oy / (s * g.ch)));
-  const r1 = Math.min(g.rows - 1, Math.floor((H - oy) / (s * g.ch)));
-  if (c1 < c0 || r1 < r0) return;
-
-  const fs = g.fs;
-  c2.setTransform(s, 0, 0, s, ox, oy);
-  c2.font = `700 ${fs}px ${FONT}`;
-  c2.textAlign = "left";
-  c2.textBaseline = "alphabetic";
-  c2.lineJoin = "round";
-  const sw = TEXT_STROKE * fs;
-  if (sw > 0) c2.lineWidth = sw;
-
-  const colors = g.colors, asc = g.asc * fs;
-  for (let r = r0; r <= r1; r++) {
-    const y = r * g.ch + asc;
-    const base = r * g.cols;
-    for (let c = c0; c <= c1; c++) {
-      const col = colors[base + c];
-      c2.fillStyle = col;
-      c2.fillText(PHRASE, c * g.cw, y);
-      if (sw > 0) { c2.strokeStyle = col; c2.strokeText(PHRASE, c * g.cw, y); }
-    }
-  }
-}
-
-/* ---------- mapa nítido de la vista encajada ---------- */
-const OVERVIEW_MAXPX = 8000000;   // tope de memoria del mapa (px)
-const OVERVIEW_SS    = 2;         // supermuestreo del mapa (se reduce al mostrar)
-
-function renderOverview() {
-  if (!grid) return;
-  const g = grid;
-  const dpr = Math.min(MAXDPR, window.devicePixelRatio || 1);
-  const w = window.innerWidth, h = window.innerHeight;
-  const W0 = Math.max(1, Math.round(w * dpr)), H0 = Math.max(1, Math.round(h * dpr));
-  const SS = Math.max(1, Math.min(OVERVIEW_SS, Math.sqrt(OVERVIEW_MAXPX / (W0 * H0))));
-  const W = Math.round(W0 * SS), H = Math.round(H0 * SS);
-
-  /* celda del mapa en px enteros: el patrón encaja exacto, sin costuras */
-  const s0 = fitScale * dpr * SS;
-  const cw = Math.max(1, Math.round(g.cw * s0));
-  const ch = Math.max(1, Math.round(g.ch * s0));
-  const sx = cw / g.cw, sy = ch / g.ch;            // px del mapa por px de foto
-  const tx = (w - g.Vw * fitScale) / 2, ty = (h - g.Vh * fitScale) / 2;
-  const ox = tx * dpr * SS, oy = ty * dpr * SS;
-
-  /* plantilla de una celda: "Te amo" en blanco sobre negro, con la misma
-     geometría que el dibujo nítido. Se dibujan también las copias vecinas
-     para que el solape entre palabras quede igual que al acercarse. */
-  const tile = document.createElement("canvas");
-  tile.width = cw; tile.height = ch;
-  const tc = tile.getContext("2d", { willReadFrequently: true });
-  tc.fillStyle = "#000"; tc.fillRect(0, 0, cw, ch);
-  const fsT = g.fs * sx;                       // px de letra en el mapa
-  const base = g.asc * fsT;                    // línea base (en unidades de x)
-  tc.setTransform(1, 0, 0, sy / sx, 0, 0);
-  tc.font = `700 ${fsT}px ${FONT}`;
-  tc.textAlign = "left"; tc.textBaseline = "alphabetic";
-  tc.fillStyle = "#fff"; tc.strokeStyle = "#fff"; tc.lineJoin = "round";
-  const sw = TEXT_STROKE * fsT;
-  if (sw > 0) tc.lineWidth = sw;
-  /* cada palabra mide más que su celda (H_FILL > 1): el trozo que invade
-     la celda siguiente se dibuja aquí como copia de la celda anterior, y
-     las copias verticales hacen lo mismo entre filas. Así el patrón
-     repetido es idéntico al dibujo nítido: sin rendijas entre palabras. */
-  for (let j = -1; j <= 0; j++) {
-    const y = (base + j * ch) * sx / sy;
-    for (let i = -1; i <= 0; i++) {
-      const x = i * cw;
-      tc.fillText(PHRASE, x, y);
-      if (sw > 0) tc.strokeText(PHRASE, x, y);
-    }
-  }
-  tc.setTransform(1, 0, 0, 1, 0, 0);
-
-  overview.width = W; overview.height = H;
-  octx.setTransform(1, 0, 0, 1, 0, 0);
-  octx.fillStyle = BG;
-  octx.fillRect(0, 0, W, H);
-
-  /* palabras: patrón repetido a tamaño exacto */
-  octx.save();
-  octx.translate(ox, oy);
-  octx.fillStyle = octx.createPattern(tile, "repeat");
-  octx.fillRect(0, 0, g.cols * cw, g.rows * ch);
-  octx.restore();
-
-  /* color: la foto suavizada multiplicada encima */
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = "high";
-  octx.globalCompositeOperation = "multiply";
-  octx.drawImage(colorField, 0, 0, g.cols, g.rows, ox, oy, g.cols * cw, g.rows * ch);
-  octx.globalCompositeOperation = "source-over";
-
-  overviewView.sx = sx; overviewView.sy = sy; overviewView.ox = ox; overviewView.oy = oy;
-
-  /* copia suavizada del mapa: borra las rayas que deja el hueco del espacio
-     entre "Te" y "amo" cuando la letra es tan pequeña que no se lee */
-  overviewSoft.width = W; overviewSoft.height = H;
-  const soft = overviewSoft.getContext("2d", { willReadFrequently: true, alpha: false });
-  soft.setTransform(1, 0, 0, 1, 0, 0);
-  soft.fillStyle = BG;
-  soft.fillRect(0, 0, W, H);
-  soft.imageSmoothingEnabled = true;
-  soft.imageSmoothingQuality = "high";
-  const blurPx = Math.max(0.5, SOFT_BLUR * cw);
-  soft.filter = `blur(${blurPx}px)`;
-  soft.drawImage(overview, 0, 0);
-  soft.filter = "none";
-  softView.k = fitScale * dpr * SS;
-  softView.ox = ox;
-  softView.oy = oy;
-
-  overviewReady = true;
-}
-
-/* ---------- dibujo de la vista actual ---------- */
-function renderView() {
-  if (!grid) return;
-  const dpr = Math.min(MAXDPR, window.devicePixelRatio || 1);
-  const w = window.innerWidth, h = window.innerHeight;
-  const W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(h * dpr));
-  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = BG;
-  ctx.fillRect(0, 0, W, H);
-
-  const z = view.scale / fitScale;
-  if (overviewReady && z <= MAP_ZOOM) {
-    /* vista general: mapa suavizado (sin rayas entre palabras) */
-    const k = (view.scale * dpr) / softView.k;
-    ctx.setTransform(k, 0, 0, k, view.tx * dpr - softView.ox * k, view.ty * dpr - softView.oy * k);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(overviewSoft, 0, 0);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-  } else {
-    /* vectorial: solo las palabras visibles, a resolución de pantalla.
-       La foto tenue de fondo evita que los huecos entre palabras sean negros */
-    const s = view.scale * dpr, ox = view.tx * dpr, oy = view.ty * dpr;
-    ctx.save();
-    ctx.setTransform(s, 0, 0, s, ox, oy);
-    ctx.globalAlpha = BACKDROP;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(colorField, 0, 0, grid.cols, grid.rows, 0, 0, grid.Vw, grid.Vh);
-    ctx.restore();
-    ctx.globalAlpha = 1;
-    drawCells(ctx, s, ox, oy, W, H);
-  }
-
-  /* guardar como frame para la vista previa */
-  frame.width = W; frame.height = H;
-  fctx.setTransform(1, 0, 0, 1, 0, 0);
-  fctx.drawImage(canvas, 0, 0);
-  frameView.scale = view.scale; frameView.tx = view.tx; frameView.ty = view.ty; frameView.dpr = dpr;
-
-  canvas.classList.add("in");
-}
-
-/* ---------- vista previa rápida mientras se interactúa ---------- */
-function drawPreview() {
-  if (!grid || !frame.width) return;
-  const dpr = Math.min(MAXDPR, window.devicePixelRatio || 1);
-  const w = window.innerWidth, h = window.innerHeight;
-  const W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(h * dpr));
-  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = BG;
-  ctx.fillRect(0, 0, W, H);
-
-  const k  = (view.scale * dpr) / (frameView.scale * frameView.dpr);
-  const tx = view.tx * dpr - frameView.tx * frameView.dpr * k;
-  const ty = view.ty * dpr - frameView.ty * frameView.dpr * k;
-  ctx.setTransform(k, 0, 0, k, tx, ty);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(frame, 0, 0);
-}
-
-/* ---------- tras cambiar la vista ---------- */
-let previewRaf = 0, crispTimer = 0;
-function onViewChanged() {
-  if (!grid) return;
-  if (overviewReady && view.scale / fitScale <= MAP_ZOOM) {
-    clearTimeout(crispTimer); crispTimer = 0;
-    if (previewRaf) { cancelAnimationFrame(previewRaf); previewRaf = 0; }
-    renderView();                 // solo un blit: instantáneo
+function renderView(){
+  raf=0;
+  const W=photo.naturalWidth*scale*dpr, H=photo.naturalHeight*scale*dpr;
+  const X=x*dpr,Y=y*dpr;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle=BG;
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingQuality="high";
+  if(scale/fitScale<=2){
+    ctx.drawImage(overviewSoft,X,Y,W,H);
     return;
   }
-  if (!previewRaf) previewRaf = requestAnimationFrame(() => {
-    previewRaf = 0;
-    drawPreview();
-  });
-  clearTimeout(crispTimer);
-  crispTimer = setTimeout(() => {
-    crispTimer = 0;
-    renderView();                 // nítido al soltar
-  }, 140);
-}
-
-/* ---------- interacción ---------- */
-const pointers = new Map();
-let lastTap = 0, lastTapX = 0, lastTapY = 0;
-
-canvas.addEventListener("pointerdown", e => {
-  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false });
-  canvas.classList.add("drag");
-});
-
-canvas.addEventListener("pointermove", e => {
-  const p = pointers.get(e.pointerId);
-  if (!p) return;
-  if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 6) p.moved = true;
-
-  if (pointers.size === 1) {
-    view.tx += e.clientX - p.x;
-    view.ty += e.clientY - p.y;
-    p.x = e.clientX; p.y = e.clientY;
-    clampView();
-    onViewChanged();
-  } else if (pointers.size === 2) {
-    const other = [...pointers.values()].find(q => q !== p);
-    const prevDist = Math.hypot(p.x - other.x, p.y - other.y);
-    const prevMidX = (p.x + other.x) / 2, prevMidY = (p.y + other.y) / 2;
-    p.x = e.clientX; p.y = e.clientY;
-    const dist = Math.hypot(p.x - other.x, p.y - other.y);
-    const midX = (p.x + other.x) / 2, midY = (p.y + other.y) / 2;
-
-    view.tx += midX - prevMidX;
-    view.ty += midY - prevMidY;
-    if (prevDist > 0 && dist > 0) zoomAt(midX, midY, dist / prevDist);
-    clampView();
-    onViewChanged();
-  }
-});
-
-function endPointer(e) {
-  const p = pointers.get(e.pointerId);
-  if (!p) return;
-  pointers.delete(e.pointerId);
-  if (!pointers.size) canvas.classList.remove("drag");
-
-  if (e.type === "pointerup" && !p.moved) {
-    const now = performance.now();
-    if (now - lastTap < 320 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 30) {
-      lastTap = 0;
-      toggleZoom(e.clientX, e.clientY);
-      onViewChanged();
-    } else {
-      lastTap = now; lastTapX = e.clientX; lastTapY = e.clientY;
+  const dx=W/cols,dy=H/rows;
+  const left=Math.max(0,Math.floor(-X/dx)),right=Math.min(cols,Math.ceil((canvas.width-X)/dx));
+  const top=Math.max(0,Math.floor(-Y/dy)-1),bottom=Math.min(rows,Math.ceil((canvas.height-Y)/dy)+1);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(X,Y,W,H);
+  ctx.clip();
+  ctx.globalAlpha=.50;
+  ctx.drawImage(colorField,X,Y,W,H);
+  ctx.globalAlpha=1;
+  // Máscara vectorial a resolución de pantalla: se tiñe con una muestra por palabra.
+  ink.setTransform(1,0,0,1,0,0);
+  ink.globalCompositeOperation="source-over";
+  ink.fillStyle="black";
+  ink.fillRect(0,0,canvas.width,canvas.height);
+  ink.setTransform(dx/cw,0,0,dy/ch,X,Y);
+  lettering(ink);
+  const stroke=clamp((dy-5)/10,.15,1);
+  ink.lineWidth*=stroke;
+  const wordWidth=cw*.95;
+  for(let j=top;j<bottom;j++){
+    const baseline=j*ch+ascent,offset=((j*0.381966)%1)*cw;
+    for(let i=left-1;i<right;i++){
+      const a=i*cw+offset;
+      ink.fillText(WORD,a,baseline,wordWidth);
+      if(dy>6)ink.strokeText(WORD,a,baseline,wordWidth);
     }
   }
+  ink.setTransform(1,0,0,1,0,0);
+  ink.globalCompositeOperation="multiply";
+  ink.imageSmoothingEnabled=true;
+  ink.drawImage(colorField,X,Y,W,H);
+  ctx.globalCompositeOperation="lighter";
+  ctx.globalAlpha=.64;
+  ctx.drawImage(ink.canvas,0,0);
+  ctx.restore();
 }
-canvas.addEventListener("pointerup", endPointer);
-canvas.addEventListener("pointercancel", endPointer);
-canvas.addEventListener("contextmenu", e => e.preventDefault());
-
-canvas.addEventListener("wheel", e => {
-  e.preventDefault();
-  const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-  zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.0018));
-  onViewChanged();
-}, { passive: false });
-
-window.addEventListener("keydown", e => {
-  if (!grid) return;
-  const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
-  if (e.key === "+" || e.key === "=") { zoomAt(cx, cy, 1.25); onViewChanged(); }
-  else if (e.key === "-" || e.key === "_") { zoomAt(cx, cy, 0.8); onViewChanged(); }
-  else if (e.key === "0") { fitView(); onViewChanged(); }
-});
-
-/* ---------- cambio de tamaño ---------- */
-let resizeTimer = 0;
-window.addEventListener("resize", () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    if (!grid) return;
-    const w = window.innerWidth, h = window.innerHeight;
-    const cx = w / 2, cy = h / 2;
-    const z  = view.scale / fitScale;
-    const vx = (cx - view.tx) / view.scale;
-    const vy = (cy - view.ty) / view.scale;
-    fitScale = Math.min(w / grid.Vw, h / grid.Vh);
-    view.scale = fitScale * z;
-    view.tx = cx - vx * view.scale;
-    view.ty = cy - vy * view.scale;
-    clampView();
-    renderOverview();
-    renderView();
-  }, 140);
-});
-
-/* ---------- inicio ---------- */
-loadFirst(CANDIDATES).then(found => {
-  if (!found) {
-    hint.textContent = "Falta la foto: guarda tu imagen como foto.jpg junto a este archivo.";
-    hint.style.display = "flex";
-    return;
+function requestView(){
+  constrain();
+  if(!raf) raf=requestAnimationFrame(renderView);
+}
+function resize(){
+  const z=scale?scale/fitScale:1;
+  const u=scale?(w/2-x)/scale:photo.naturalWidth/2;
+  const v=scale?(h/2-y)/scale:photo.naturalHeight/2;
+  w=canvas.clientWidth; h=canvas.clientHeight;
+  if(!w||!h)return;
+  dpr=Math.min(MAXDPR,devicePixelRatio||1);
+  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+  ink=surface(canvas.width,canvas.height);
+  fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
+  scale=fitScale*z;
+  x=w/2-u*scale;y=h/2-v*scale;
+  buildGrid();
+  buildOverview();
+  requestView();
+}
+function zoomAt(cx,cy,z){
+  const next=fitScale*clamp(z,1,MAX_ZOOM);
+  x=cx-(cx-x)*next/scale;
+  y=cy-(cy-y)*next/scale;
+  scale=next;
+  requestView();
+}
+function toggle(cx,cy){zoomAt(cx,cy,scale/fitScale>1.01?1:5)}
+let tap=null;
+function start(){
+  resize();
+  requestAnimationFrame(()=>canvas.classList.add("ready"));
+  let timer;
+  window.addEventListener("resize",()=>{
+    clearTimeout(timer);
+    timer=setTimeout(resize,90);
+  });
+  canvas.addEventListener("wheel",e=>{
+    e.preventDefault();
+    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?h:1);
+    zoomAt(e.clientX,e.clientY,scale/fitScale*Math.exp(-delta*.0018));
+  },{passive:false});
+  window.addEventListener("keydown",e=>{
+    const k=e.key;
+    if(!["=","+","-","_","0"].includes(k))return;
+    e.preventDefault();
+    const factor=(k==="-"||k==="_") ? .8 : 1.25;
+    zoomAt(w/2,h/2,k==="0"?1:scale/fitScale*factor);
+  });
+  canvas.addEventListener("pointerdown",e=>{
+    if(e.button!==0||pointers.size>=2)return;
+    try{canvas.setPointerCapture(e.pointerId)}catch{}
+    const a=e.clientX,b=e.clientY;
+    pointers.set(e.pointerId,{x:a,y:b,a,b,moved:false,time:performance.now()});
+    if(pointers.size>1){
+      tap=null;
+      pointers.forEach(p=>p.moved=true);
+    }
+  });
+  canvas.addEventListener("pointermove",e=>{
+    const p=pointers.get(e.pointerId);
+    if(!p)return;
+    const a=e.clientX,b=e.clientY;
+    if(Math.hypot(a-p.a,b-p.b)>6)p.moved=true;
+    if(pointers.size===2){
+      const q=Array.from(pointers.values()).find(other=>other!==p);
+      const before=Math.hypot(p.x-q.x,p.y-q.y),after=Math.hypot(a-q.x,b-q.y);
+      x+=(a-p.x)/2;y+=(b-p.y)/2;
+      zoomAt((a+q.x)/2,(b+q.y)/2,scale/fitScale*(before?after/before:1));
+    }else if(p.moved){
+      x+=a-p.x;y+=b-p.y;requestView();
+    }
+    p.x=a;p.y=b;
+  });
+  function release(e){
+    const p=pointers.get(e.pointerId);
+    if(!p)return;
+    pointers.delete(e.pointerId);
+    const now=performance.now();
+    if(p.moved||e.type!=="pointerup"||now-p.time>400){tap=null;return}
+    if(tap&&now-tap.time<350&&Math.hypot(p.x-tap.x,p.y-tap.y)<28){
+      toggle(p.x,p.y);tap=null;
+    }else tap={x:p.x,y:p.y,time:now};
   }
-  buildGrid(found);
-  fitView();
-  renderOverview();
-  renderView();
-});
+  for(const type of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(type,release);
+  canvas.addEventListener("contextmenu",e=>e.preventDefault());
+}
+photo.onload=start;
+photo.src="./foto.jpg";
 </script>
 </body>
 </html>
