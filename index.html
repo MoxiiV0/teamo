@@ -31,6 +31,8 @@ let cols,rows,cw,ch,ascent,colorField,ink,step;
 let pattern,patternWidth=0,covered=0,dirty=true;
 const tile=surface(1,1);
 let w,h,dpr,fitScale,scale,x,y,raf=0;
+// Cámara independiente del ramo: el zoom de las flores no altera el de la foto.
+let flowerZoom=1,flowerX=320,flowerY=480,flowerAnim=null;
 const pointers=new Map();
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 function surface(width,height){
@@ -366,30 +368,35 @@ function makeBouquet(){
     ["~", "petal", "petal6"]
   ];
   const alphabet="bold 9px Consolas,'Courier New',monospace";
-  const nx=160,ny=204,cellW=568/nx,cellH=960/ny;
-  const cw=6,ch=9,ow=cw*nx,oh=ch*ny;
+  const nx=160,ny=204,cellW=568/nx,cellH=960/ny,cw=6,ch=9;
   const sampler=document.createElement("canvas");
-  sampler.width=nx;sampler.height=ny;
   const sample=sampler.getContext("2d",{willReadFrequently:true});
-  const output=surface(ow,oh),pixels=output.createImageData(ow,oh);
-  const data=pixels.data;
+  const output=surface(1,1);
+  let pixels=output.createImageData(1,1);
   const chars=Array.from(new Set(tokens.flat().join("")));
-  const sheet=layer(cw*chars.length,ch,2);
-  sheet.font=alphabet;sheet.fillStyle="#fff";sheet.textAlign="center";
-  sheet.textBaseline="middle";
-  chars.forEach((char,i)=>sheet.fillText(char,(i+.5)*cw,ch*.5+.3));
-  const atlas=layer(cw*chars.length,ch,1);
-  atlas.drawImage(sheet.canvas,0,0,cw*chars.length,ch);
-  const alpha=atlas.getImageData(0,0,cw*chars.length,ch).data;
-  const inkTable=chars.map((char,i)=>{
-    const coverage=new Float32Array(cw*ch);
-    for(let j=0;j<ch;j++)for(let k=0;k<cw;k++){
-      const a=alpha[4*((j*chars.length+i)*cw+k)+3]/255;
-      coverage[j*cw+k]=.5+.5*Math.min(1,a*1.45);
-    }
-    return coverage;
-  });
-  const glyphs=tokens.map(group=>group.map(seq=>Array.from(seq,c=>inkTable[chars.indexOf(c)])));
+  let glyphQ=0,glyphs=null;
+  // Los glifos se regeneran a la resolución justa del zoom para no pixelar el ramo.
+  function glyphTables(q){
+    if(glyphQ===q)return;
+    glyphQ=q;
+    const gw=cw*q,gh=ch*q,Wg=gw*chars.length;
+    const sheet=layer(Wg,gh,2);
+    sheet.font=`bold ${9*q}px Consolas,'Courier New',monospace`;
+    sheet.fillStyle="#fff";sheet.textAlign="center";sheet.textBaseline="middle";
+    chars.forEach((char,i)=>sheet.fillText(char,(i+.5)*gw,gh*.5+.3*q));
+    const atlas=layer(Wg,gh,1);
+    atlas.drawImage(sheet.canvas,0,0,Wg,gh);
+    const alpha=atlas.getImageData(0,0,Wg,gh).data;
+    const inkTable=chars.map((char,i)=>{
+      const coverage=new Float32Array(gw*gh);
+      for(let j=0;j<gh;j++)for(let k=0;k<gw;k++){
+        const a=alpha[4*((j*chars.length+i)*gw+k)+3]/255;
+        coverage[j*gw+k]=.5+.5*Math.min(1,a*1.45);
+      }
+      return coverage;
+    });
+    glyphs=tokens.map(group=>group.map(seq=>Array.from(seq,c=>inkTable[chars.indexOf(c)])));
+  }
   const looseMask=layer(54,108,2);
   looseMask.font="bold 17px Consolas,'Courier New',monospace";
   looseMask.fillStyle="#fff";
@@ -403,39 +410,61 @@ function makeBouquet(){
   }
   const flights=[];
   const rowY=(i,j)=>(j+.5)*cellH;
-  let previousFrame=-100;
+  let previousFrame=-100,outX=0,outY=0,outW=0,outH=0;
   function renderLetters(ms){
-    // El búfer de letras se actualiza por separado de las partículas.
-    if(ms-previousFrame<32)return;
+    // Solo se rasteriza la zona visible, con glifos más nítidos al acercar.
+    const ppw=unit*flowerZoom;
+    const q=clamp(2**Math.round(Math.log2(Math.max(1,cellW*ppw/cw))),1,8);
+    const gw=cw*q,gh=ch*q;
+    const viewW=canvas.width/ppw,viewH=canvas.height/ppw,pad=cellW*2;
+    const i0=clamp(Math.floor((flowerX-viewW/2-36-pad)/cellW),0,nx);
+    const i1=clamp(Math.ceil((flowerX+viewW/2-36+pad)/cellW),0,nx);
+    const j0=clamp(Math.floor((flowerY-viewH/2-pad)/cellH),0,ny);
+    const j1=clamp(Math.ceil((flowerY+viewH/2+pad)/cellH),0,ny);
+    const vx=Math.max(1,i1-i0),vy=Math.max(1,j1-j0),W=vx*gw,H=vy*gh;
+    if(ms-previousFrame<(W*H>1800000?45:32))return;
     previousFrame=ms;
-    sample.clearRect(0,0,nx,ny);
-    sample.drawImage(field.canvas,0,0,nx,ny);
-    const rgba=sample.getImageData(0,0,nx,ny).data;
+    glyphTables(q);
+    if(sampler.width!==vx||sampler.height!==vy){sampler.width=vx;sampler.height=vy;}
+    const frx=field.canvas.width/568,fry=field.canvas.height/960;
+    sample.clearRect(0,0,vx,vy);
+    sample.drawImage(field.canvas,i0*cellW*frx,j0*cellH*fry,
+      vx*cellW*frx,vy*cellH*fry,0,0,vx,vy);
+    const rgba=sample.getImageData(0,0,vx,vy).data;
+    if(output.canvas.width!==W||output.canvas.height!==H){
+      output.canvas.width=W;output.canvas.height=H;
+    }
+    if(pixels.width!==W||pixels.height!==H)pixels=output.createImageData(W,H);
+    const data=pixels.data;
     data.fill(0);
-    for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
-      const q=4*(j*nx+i),opacity=rgba[q+3]/255;
-      if(opacity<.08)continue;
-      const r=rgba[q],g=rgba[q+1],b=rgba[q+2];
-      const light=(.3*r+.59*g+.11*b)*opacity;
-      if(light<6)continue;
-      const material=r>g*1.65&&b>g*.76&&j>ny*.49?4:
-        b<g*.64&&g>r*.75?(j>ny*.56||g>r*1.17?1:2):
-        r>b*1.93&&r>g*1.09?3:0;
-      const seq=glyphs[material][light>118?2:light>52?1:0];
-      const cell=seq[(i+5*j)%seq.length];
-      const gain=Math.min(material===0?1.14:1.55,255/Math.max(r,g,b))*opacity;
-      const tone=material===0?clamp((light-140)/100,0,1):0;
-      const red=r*gain,green=(g+(r-g)*tone*.39)*gain,blue=(b+(r-b)*tone*.56)*gain;
-      let dest=(j*ch*ow+i*cw)*4,n=0;
-      for(let y=0;y<ch;y++){
-        for(let x=0;x<cw;x++){
-          const shade=cell[n++];
-          data[dest++]=red*shade;data[dest++]=green*shade;data[dest++]=blue*shade;data[dest++]=255;
+    for(let lj=0;lj<vy;lj++){
+      const j=j0+lj;
+      for(let li=0;li<vx;li++){
+        const i=i0+li,pos=4*(lj*vx+li),opacity=rgba[pos+3]/255;
+        if(opacity<.08)continue;
+        const r=rgba[pos],g=rgba[pos+1],b=rgba[pos+2];
+        const light=(.3*r+.59*g+.11*b)*opacity;
+        if(light<6)continue;
+        const material=r>g*1.65&&b>g*.76&&j>ny*.49?4:
+          b<g*.64&&g>r*.75?(j>ny*.56||g>r*1.17?1:2):
+          r>b*1.93&&r>g*1.09?3:0;
+        const seq=glyphs[material][light>118?2:light>52?1:0];
+        const cell=seq[(i+5*j)%seq.length];
+        const gain=Math.min(material===0?1.14:1.55,255/Math.max(r,g,b))*opacity;
+        const tone=material===0?clamp((light-140)/100,0,1):0;
+        const red=r*gain,green=(g+(r-g)*tone*.39)*gain,blue=(b+(r-b)*tone*.56)*gain;
+        let dest=((lj*gh)*W+li*gw)*4,n=0;
+        for(let y=0;y<gh;y++){
+          for(let x=0;x<gw;x++){
+            const shade=cell[n++];
+            data[dest++]=red*shade;data[dest++]=green*shade;data[dest++]=blue*shade;data[dest++]=255;
+          }
+          dest+=(W-gw)*4;
         }
-        dest+=(ow-cw)*4;
       }
     }
     output.putImageData(pixels,0,0);
+    outX=36+i0*cellW;outY=j0*cellH;outW=vx*cellW;outH=vy*cellH;
   }
   function travel(x,y,when,color){
     const i=Math.round((x-36)/cellW),j=Math.floor(y/cellH);
@@ -488,7 +517,9 @@ function makeBouquet(){
   return ms=>{
     const t=still?14:ms/1000;
     ctx.save();ctx.imageSmoothingQuality="low";
-    ctx.translate(canvas.width/2,canvas.height/2);ctx.scale(unit,unit);ctx.translate(-320,-480);
+    ctx.translate(canvas.width/2,canvas.height/2);
+    ctx.scale(unit*flowerZoom,unit*flowerZoom);
+    ctx.translate(-flowerX,-flowerY);
     if(t>2){
       ctx.globalAlpha=ease((t-2)/5);
       halo(ctx,313,288,279,"#d591271e");
@@ -543,7 +574,7 @@ function makeBouquet(){
     renderLetters(ms);
     ctx.save();
     ctx.globalCompositeOperation="lighter";
-    ctx.drawImage(output.canvas,36,0,568,960);
+    ctx.drawImage(output.canvas,outX,outY,outW,outH);
     ctx.restore();
     if(first<flights.length)flying(t);
     if(t>4){
@@ -574,6 +605,69 @@ function makeBouquet(){
 }
 
 let intro=null;
+function flowerUnit(){return Math.min(canvas.width/568,canvas.height/960)}
+function flowerLimits(z){
+  const unit=flowerUnit(),hw=canvas.width/(2*unit*z),hh=canvas.height/(2*unit*z);
+  return {x0:hw>=320?320:hw,x1:hw>=320?320:640-hw,
+          y0:hh>=480?480:hh,y1:hh>=480?480:960-hh};
+}
+function clampFlowerPoint(x,y,z){
+  const l=flowerLimits(z);
+  return {x:clamp(x,l.x0,l.x1),y:clamp(y,l.y0,l.y1)};
+}
+function flowerScreenPoint(clientX,clientY){
+  const r=canvas.getBoundingClientRect();
+  return [(clientX-r.left)*canvas.width/r.width,(clientY-r.top)*canvas.height/r.height];
+}
+function flowerZoomAt(clientX,clientY,to){
+  flowerAnim=null;
+  const [sx,sy]=flowerScreenPoint(clientX,clientY),unit=flowerUnit();
+  const next=clamp(to,1,MAX_ZOOM);
+  const wx=flowerX+(sx-canvas.width/2)/(unit*flowerZoom);
+  const wy=flowerY+(sy-canvas.height/2)/(unit*flowerZoom);
+  flowerZoom=next;
+  const pos=clampFlowerPoint(wx-(sx-canvas.width/2)/(unit*next),
+    wy-(sy-canvas.height/2)/(unit*next),next);
+  flowerX=pos.x;flowerY=pos.y;
+  requestView();
+}
+function flowerPanBy(dx,dy){
+  flowerAnim=null;
+  const r=canvas.getBoundingClientRect(),unit=flowerUnit();
+  const pos=clampFlowerPoint(
+    flowerX-dx*(canvas.width/r.width)/(unit*flowerZoom),
+    flowerY-dy*(canvas.height/r.height)/(unit*flowerZoom),flowerZoom);
+  flowerX=pos.x;flowerY=pos.y;
+  requestView();
+}
+function toggleFlowerZoom(clientX,clientY){
+  const next=flowerZoom>1.12?1:5;
+  let pos={x:320,y:480};
+  if(next>1){
+    const [sx,sy]=flowerScreenPoint(clientX,clientY),unit=flowerUnit();
+    const wx=flowerX+(sx-canvas.width/2)/(unit*flowerZoom);
+    const wy=flowerY+(sy-canvas.height/2)/(unit*flowerZoom);
+    pos=clampFlowerPoint(wx-(sx-canvas.width/2)/(unit*next),
+      wy-(sy-canvas.height/2)/(unit*next),next);
+  }
+  if(reduced.matches){
+    flowerAnim=null;flowerZoom=next;flowerX=pos.x;flowerY=pos.y;requestView();return;
+  }
+  flowerAnim={x0:flowerX,y0:flowerY,z0:flowerZoom,
+    x1:pos.x,y1:pos.y,z1:next,t0:performance.now(),dur:460};
+  requestView();
+}
+function updateFlowerCamera(now){
+  const a=flowerAnim;
+  if(!a)return false;
+  const p=clamp((now-a.t0)/a.dur,0,1),e=p*p*(3-2*p);
+  const pos=clampFlowerPoint(a.x0+(a.x1-a.x0)*e,a.y0+(a.y1-a.y0)*e,
+    a.z0*Math.pow(a.z1/a.z0,e));
+  flowerZoom=a.z0*Math.pow(a.z1/a.z0,e);
+  flowerX=pos.x;flowerY=pos.y;
+  if(p>=1){flowerAnim=null;return false}
+  return true;
+}
 function flowerScene(elapsed=0,snapshot=null){
   let last=0,bouquet=null;
   return {
@@ -581,6 +675,7 @@ function flowerScene(elapsed=0,snapshot=null){
     frame(now){
       if(last)this.elapsed+=Math.min(100,now-last);
       last=now;
+      const moving=updateFlowerCamera(now);
       ctx.fillStyle=BG;
       ctx.fillRect(0,0,canvas.width,canvas.height);
       if(this.elapsed<2200){
@@ -592,15 +687,19 @@ function flowerScene(elapsed=0,snapshot=null){
       }else snapshot=null;
       if(this.elapsed>400&&!bouquet)bouquet=makeBouquet();
       if(this.elapsed<1500)return true;
-      return bouquet(this.elapsed-1500)||this.elapsed<2200;
+      return bouquet(this.elapsed-1500)||moving||this.elapsed<2200;
     }
   };
 }
 function makeIntro(elapsed=0){
-  // Palabras más grandes durante el vuelo; el zoom usa la rejilla fina.
-  const nx=44,ny=260,tw=36,th=11;
+  // En teléfonos la retícula es más ligera y el vuelo dura menos: menos palabras
+  // activas por fotograma y una textura mucho menor que escalar.
+  const small=Math.min(w,h)<700;
+  const nx=small?32:44,ny=small?190:260,tw=small?28:36,th=small?10:11;
+  const start=small?500:650,flight=small?950:1200,endArrival=18100;
+  const W=nx*tw,H=ny*th;
   const texture=document.createElement("canvas");
-  texture.width=nx*tw; texture.height=ny*th;
+  texture.width=W;texture.height=H;
   const atlas=texture.getContext("2d");
   const spark=surface(144,44);
   spark.scale(144/step,44/ch);
@@ -608,7 +707,7 @@ function makeIntro(elapsed=0){
   spark.fillStyle="#ffd0e5";
   spark.fillText(WORD,0,ascent);
   // Un único espacio de dibujo evita recolocar palabras al girar el teléfono.
-  const settled=surface(texture.width,texture.height);
+  const settled=surface(W,H);
   let seed=271828;
   const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
   const cells=[];
@@ -620,57 +719,72 @@ function makeIntro(elapsed=0){
   lettering(glyph);
   glyph.fillText(WORD,0,ascent);
   glyph.strokeText(WORD,0,ascent);
+  // La tira se dibuja una vez y se copia por filas con distinto desfase.
+  const strip=document.createElement("canvas");
+  strip.width=(nx+1)*tw;strip.height=th;
+  const stripCtx=strip.getContext("2d");
+  for(let i=0;i<=nx;i++)stripCtx.drawImage(stamp,i*tw,0,tw,th);
   for(let j=0;j<ny;j++){
-    // Solo se desplazan las letras; el color conserva su posición.
     const shift=(j*13)%tw;
+    atlas.drawImage(strip,0,0,W,th,0,j*th,W,th);
     for(let i=shift?-1:0;i<nx;i++){
-      const left=i*tw+shift;
-      atlas.drawImage(stamp,left,j*th,tw,th);
-      const a=Math.max(0,left),width=Math.min(texture.width,left+tw)-a;
-      const u=(a+width/2)/texture.width-.4,v=(j+.5)/ny-.34;
-      const angle=random()*Math.PI*2;
-      const distance=.22+random()*.58;
-      cells.push({a,width,j,rank:Math.hypot(u*.65,v)+random()*.22,
-        vx:Math.cos(angle)*distance,vy:Math.sin(angle)*distance,
-        size:random()**4});
+      const left=i*tw+shift,a=Math.max(0,left);
+      const width=Math.min(W,left+tw)-a,u=(a+width/2)/W-.5;
+      const angle=random()*Math.PI*2,distance=.22+random()*.58;
+      // El orden de llegada sube desde la base; la onda central suaviza el frente.
+      const rank=(ny-1-j)+Math.abs(u)*1.4+random()*1.7;
+      const size=random()**4;
+      cells.push({a,width,j,rank,depth:random(),
+        vx:Math.cos(angle)*distance,vy:Math.sin(angle)*distance,size});
     }
   }
   cells.sort((a,b)=>a.rank-b.rank);
   atlas.globalCompositeOperation="source-in";
-  atlas.drawImage(photo,0,0,texture.width,texture.height);
+  atlas.drawImage(photo,0,0,W,H);
   atlas.globalCompositeOperation="source-atop";
   atlas.globalAlpha=.38;
-  atlas.drawImage(colorField,0,0,texture.width,texture.height);
-  const W=settled.canvas.width,H=settled.canvas.height;
+  atlas.drawImage(colorField,0,0,W,H);
+  // El fondo se copia por celda al aterrizar; así la foto no aparece antes de tiempo.
+  const base=surface(W,H);
+  base.fillStyle=BG;base.fillRect(0,0,W,H);
+  base.globalAlpha=.3536;
+  base.drawImage(photo,0,0,W,H);
+  base.globalAlpha=1;
+  settled.fillStyle=BG;settled.fillRect(0,0,W,H);
   const dy=H/ny;
   for(const cell of cells){
     const dx=cell.width;
     cell.x=cell.a+dx/2;
     cell.y=(cell.j+.5)*dy;
     const pad=dx*(2.4+cell.size*8)/2;
-    cell.sx=clamp(cell.x+W*(cell.vx-1.3*cell.vy),pad,W-pad);
-    cell.sy=clamp(cell.y+W*(cell.vy+1.3*cell.vx),pad*.32,H-pad*.32);
-    cell.cx=clamp(cell.x+W*cell.vx*.42,pad,W-pad);
-    cell.cy=clamp(cell.y+W*cell.vy*.42,pad*.32,H-pad*.32);
+    cell.sx=clamp(cell.x+W*cell.vx*1.1,pad,W-pad);
+    cell.sy=H+dy*(1.2+cell.depth*17+cell.size*9);
+    cell.cx=clamp(cell.x+W*cell.vx*.35,pad,W-pad);
+    cell.cy=cell.y+(cell.sy-cell.y)*.55;
   }
+  // El primer vuelo despega en `start`; como dura `flight`, las llegadas
+  // empiezan después y terminan justo en `endArrival`.
+  const interval=(endArrival-start-flight)/Math.max(1,cells.length-1);
   let done=0,last=0;
   return {
     elapsed,
     frame(now){
-      if(last)this.elapsed+=now-last;
+      if(last)this.elapsed+=Math.min(100,now-last);
       last=now;
       const time=this.elapsed;
       if(time>=20000)return false;
-      const interval=16900/cells.length,flight=1700;
-      const arrived=Math.min(cells.length,Math.max(0,Math.floor((time-1150)/interval)));
-      // Cada palabra aterrizada se pinta una sola vez.
+      const arrived=clamp(Math.floor((time-start-flight)/interval)+1,0,cells.length);
+      // Cada palabra aterrizada se pinta una sola vez sobre el lienzo base.
       while(done<arrived){
         const {a,width,j}=cells[done++];
-        settled.globalAlpha=.26;
-        settled.drawImage(photo,a*photo.naturalWidth/W,j*photo.naturalHeight/ny,
-          width*photo.naturalWidth/W,photo.naturalHeight/ny,a,j*th,width,th);
-        settled.globalAlpha=1;
+        settled.globalCompositeOperation="source-over";settled.globalAlpha=1;
+        settled.drawImage(base.canvas,a,j*th,width,th,a,j*th,width,th);
         settled.drawImage(texture,a,j*th,width,th,a,j*th,width,th);
+        settled.globalCompositeOperation="lighter";settled.globalAlpha=.36;
+        settled.drawImage(texture,a,j*th,width,th,a,j*th,width,th);
+      }
+      if(settled.globalCompositeOperation!=="source-over"){
+        settled.globalCompositeOperation="source-over";settled.globalAlpha=1;
       }
       ctx.fillStyle=BG;
       ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -681,29 +795,30 @@ function makeIntro(elapsed=0){
       ctx.imageSmoothingQuality="medium";
       ctx.drawImage(settled.canvas,0,0);
       ctx.globalCompositeOperation="lighter";
-      ctx.globalAlpha=.36;
-      ctx.drawImage(settled.canvas,0,0);
-      const end=Math.min(cells.length,arrived+Math.ceil(flight/interval));
+      ctx.imageSmoothingQuality="low";
+      const end=Math.min(cells.length,arrived+Math.ceil(flight/interval)+1);
       for(let k=done;k<end;k++){
-        const p=(1150+(k+1)*interval-time)/flight;
+        const p=(start+flight+k*interval-time)/flight;
         if(p>=1)break;
-        const c=cells[k],{j,size,width:dx}=c;
-        if(dx!==tw)continue;
-        const q=p*p,u=1-q;
+        if(p<=0)continue;
+        const c=cells[k];
+        if(c.width!==tw)continue;
+        const {j,size}=c,q=p*p,u=1-q;
         const a=u*u*c.x+2*q*u*c.cx+q*q*c.sx;
         const b=u*u*c.y+2*q*u*c.cy+q*q*c.sy;
-        const s=1+p*p*(1.4+size*8);
+        const s=1+q*(1.4+size*8);
         const fade=Math.min(1,(1-p)*5);
         ctx.globalAlpha=fade*(.34+.66*(1-p)**3);
-        ctx.drawImage(texture,c.a,j*th,tw,th,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
+        ctx.drawImage(texture,c.a,j*th,tw,th,a-tw*s/2,b-dy*s/2,tw*s,dy*s);
         if(size>.4){
           ctx.globalAlpha=fade*p*size*.85;
-          ctx.drawImage(spark.canvas,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
+          ctx.drawImage(spark.canvas,a-tw*s/2,b-dy*s/2,tw*s,dy*s);
         }
       }
       if(time>18300){
         const f=clamp((time-18300)/1700,0,1);
         ctx.globalCompositeOperation="source-over";
+        ctx.imageSmoothingQuality="medium";
         ctx.globalAlpha=f*f*(3-2*f);
         ctx.drawImage(photo,0,0,W,H);
       }
@@ -817,7 +932,12 @@ function resize(){
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
-  if(intro?.flowers)intro=flowerScene(intro.elapsed);
+  if(intro?.flowers){
+    flowerAnim=null;
+    const pos=clampFlowerPoint(flowerX,flowerY,flowerZoom);
+    flowerX=pos.x;flowerY=pos.y;
+    intro=flowerScene(intro.elapsed);
+  }
   requestView();
 }
 function zoomAt(cx,cy,z){
@@ -844,14 +964,24 @@ function start(){
   canvas.addEventListener("wheel",e=>{
     e.preventDefault();
     const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?h:1);
-    zoomAt(e.clientX,e.clientY,scale/fitScale*Math.exp(-delta*.0018));
+    const factor=Math.exp(-delta*.0018);
+    if(intro?.flowers){
+      // Los dedos sobre el trackpad llegan como rueda con ctrlKey.
+      flowerZoomAt(e.clientX,e.clientY,flowerZoom*Math.pow(factor,e.ctrlKey?3:1));
+    }else{
+      zoomAt(e.clientX,e.clientY,scale/fitScale*factor);
+    }
   },{passive:false});
   window.addEventListener("keydown",e=>{
     const k=e.key;
     if(!["=","+","-","_","0"].includes(k))return;
     e.preventDefault();
     const factor=(k==="-"||k==="_") ? .8 : 1.25;
-    zoomAt(w/2,h/2,k==="0"?1:scale/fitScale*factor);
+    if(intro?.flowers){
+      flowerZoomAt(w/2,h/2,k==="0"?1:flowerZoom*factor);
+    }else{
+      zoomAt(w/2,h/2,k==="0"?1:scale/fitScale*factor);
+    }
   });
   canvas.addEventListener("pointerdown",e=>{
     if(e.button!==0||pointers.size>=2)return;
@@ -872,10 +1002,20 @@ function start(){
     if(pointers.size===2){
       const q=Array.from(pointers.values()).find(other=>other!==p);
       const before=Math.hypot(p.x-q.x,p.y-q.y),after=Math.hypot(a-q.x,b-q.y);
-      x+=(a-p.x)/2;y+=(b-p.y)/2;
-      zoomAt((a+q.x)/2,(b+q.y)/2,scale/fitScale*(before?after/before:1));
+      const mx=(a+q.x)/2,my=(b+q.y)/2,ratio=before?after/before:1;
+      if(intro?.flowers){
+        flowerPanBy((a-p.x)/2,(b-p.y)/2);
+        flowerZoomAt(mx,my,flowerZoom*ratio);
+      }else{
+        x+=(a-p.x)/2;y+=(b-p.y)/2;
+        zoomAt(mx,my,scale/fitScale*ratio);
+      }
     }else if(p.moved){
-      x+=a-p.x;y+=b-p.y;requestView();
+      if(intro?.flowers){
+        if(flowerZoom>1.001)flowerPanBy(-(a-p.x),-(b-p.y));
+      }else{
+        x+=a-p.x;y+=b-p.y;requestView();
+      }
     }
     p.x=a;p.y=b;
   });
@@ -890,30 +1030,33 @@ function start(){
     activate({x:p.a,y:p.b},now);
   }
   function activate(p,now){
-    if(intro&&!intro.flowers){
+    if(intro?.flowers){
+      // En el ramo ningún toque vuelve a la foto: solo el doble toque acerca o aleja.
+      if(tap&&now-tap.time<350&&Math.hypot(p.x-tap.x,p.y-tap.y)<28){
+        toggleFlowerZoom(p.x,p.y);tap=null;
+      }else{
+        tap={x:p.x,y:p.y,time:now};
+      }
+      return;
+    }
+    if(intro){
       intro=null;
       tap=null;
       requestView();
       return;
     }
-    if(intro?.flowers&&intro.elapsed>=1500){
-      intro=null;
-      requestView();
-      tap={x:p.x,y:p.y,time:now};
-      return;
-    }
     if(tap&&now-tap.time<350&&Math.hypot(p.x-tap.x,p.y-tap.y)<28){
-      toggle(p.x,p.y);tap=null;
-    }else{
-      tap={x:p.x,y:p.y,time:now};
-      const inside=p.x>=x&&p.x<=x+photo.naturalWidth*scale&&
-        p.y>=y&&p.y<=y+photo.naturalHeight*scale;
-      if(inside&&!intro?.flowers){
-        const snapshot=surface(canvas.width,canvas.height);
-        snapshot.drawImage(canvas,0,0);
-        intro=flowerScene(0,snapshot.canvas);
-        requestView();
-      }
+      toggle(p.x,p.y);tap=null;return;
+    }
+    tap={x:p.x,y:p.y,time:now};
+    const inside=p.x>=x&&p.x<=x+photo.naturalWidth*scale&&
+      p.y>=y&&p.y<=y+photo.naturalHeight*scale;
+    if(inside){
+      const snapshot=surface(canvas.width,canvas.height);
+      snapshot.drawImage(canvas,0,0);
+      flowerZoom=1;flowerX=320;flowerY=480;flowerAnim=null;tap=null;
+      intro=flowerScene(0,snapshot.canvas);
+      requestView();
     }
   }
   for(const type of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(type,release);
