@@ -250,7 +250,7 @@ function flowerScene(elapsed=0,snapshot=null){
       ctx.fillRect(0,0,canvas.width,canvas.height);
       if(this.elapsed<2200){
         const f=this.elapsed/2200;
-        ctx.globalAlpha=1-f*f*(3-2*f);
+        ctx.globalAlpha=(1-f)*(1-f);
         if(snapshot)ctx.drawImage(snapshot,0,0);
         else ctx.drawImage(photo,x*dpr,y*dpr,photo.naturalWidth*scale*dpr,photo.naturalHeight*scale*dpr);
         ctx.globalAlpha=1;
@@ -494,7 +494,7 @@ function start(){
     motion=null;
     try{canvas.setPointerCapture(e.pointerId)}catch{}
     const a=e.clientX,b=e.clientY;
-    pointers.set(e.pointerId,{x:a,y:b,a,b,moved:false,time:performance.now()});
+    pointers.set(e.pointerId,{x:a,y:b,a,b,moved:false,slop:e.pointerType==="touch"?16:6});
     if(pointers.size>1){
       tap=null;
       pointers.forEach(p=>p.moved=true);
@@ -504,7 +504,7 @@ function start(){
     const p=pointers.get(e.pointerId);
     if(!p)return;
     const a=e.clientX,b=e.clientY;
-    if(Math.hypot(a-p.a,b-p.b)>6)p.moved=true;
+    if(Math.hypot(a-p.a,b-p.b)>p.slop)p.moved=true;
     if(pointers.size===2){
       const q=Array.from(pointers.values()).find(other=>other!==p);
       const before=Math.hypot(p.x-q.x,p.y-q.y),after=Math.hypot(a-q.x,b-q.y);
@@ -515,12 +515,17 @@ function start(){
     }
     p.x=a;p.y=b;
   });
+  let lastRelease=-Infinity;
   function release(e){
     const p=pointers.get(e.pointerId);
     if(!p)return;
     pointers.delete(e.pointerId);
     const now=performance.now();
-    if(p.moved||e.type!=="pointerup"||now-p.time>400){tap=null;return}
+    lastRelease=now;
+    if(p.moved||e.type!=="pointerup"){tap=null;return}
+    activate({x:p.a,y:p.b},now);
+  }
+  function activate(p,now){
     if(intro?.flowers&&intro.elapsed>=1500){
       intro=null;
       requestView();
@@ -533,7 +538,7 @@ function start(){
       tap={x:p.x,y:p.y,time:now};
       const inside=p.x>=x&&p.x<=x+photo.naturalWidth*scale&&
         p.y>=y&&p.y<=y+photo.naturalHeight*scale;
-      if(inside&&(!intro||(!intro.flowers&&intro.elapsed>=18300))){
+      if(inside&&!intro?.flowers){
         const snapshot=surface(canvas.width,canvas.height);
         snapshot.drawImage(canvas,0,0);
         intro=flowerScene(0,snapshot.canvas);
@@ -542,6 +547,11 @@ function start(){
     }
   }
   for(const type of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(type,release);
+  // Algunos navegadores integrados solo envían el clic. Evita procesarlo dos veces.
+  canvas.addEventListener("click",e=>{
+    const now=performance.now();
+    if(now-lastRelease>650&&!pointers.size)activate({x:e.clientX,y:e.clientY},now);
+  });
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
 }
 photo.onload=start;
