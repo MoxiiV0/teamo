@@ -130,14 +130,16 @@ function makeBouquet(){
     dot(c,x,y,r,r,radial(c,x,y,r,color,"#f4a54400"));
   }
   // Centro, radio, escorzo, orientación, instante de apertura.
+  const growth=3.8;
   const heads=[
-    [417,104,95,.62,.48,3.2],[234,152,88,.62,-.33,3.7],
-    [465,250,74,.65,1.06,4.1],[146,260,66,.56,-.95,4.5],
-    [356,190,77,.66,.64,4.75],[222,357,50,.61,-.2,5.1],
-    [482,351,78,.7,1.16,5.6],[251,266,89,.69,-.42,5.9],
-    [167,429,69,.82,.85,6.3],[424,448,49,.62,-.54,6.6],
-    [278,443,48,.65,.66,6.9],[355,355,100,.94,.21,7.2]
+    [417,104,95,.62,.48,0],[234,152,88,.62,-.33,.5],
+    [465,250,74,.65,1.06,.9],[146,260,66,.56,-.95,1.3],
+    [356,190,77,.66,.64,1.55],[222,357,50,.61,-.2,1.9],
+    [482,351,78,.7,1.16,2.4],[251,266,89,.69,-.42,2.7],
+    [167,429,69,.82,.85,3.1],[424,448,49,.62,-.54,3.4],
+    [278,443,48,.65,.66,3.7],[355,355,100,.94,.21,4]
   ];
+  const growthEnd=heads[heads.length-1][5]+growth;
   const stems=heads.map(([x,y,r,s,rot,t],i)=>{
     const neck=318+(x-316)*.082+between(-5,5);
     const foot=318+(neck-318)*3.6+between(-18,18);
@@ -150,7 +152,7 @@ function makeBouquet(){
     const f=stems[i%stems.length],side=i%2===0?1:-1;
     const y=between(Math.max(f.y+58,195),548);
     const x=f.neck+(f.x-f.neck)*((567-y)/(567-f.y))**1.22;
-    leaves.push({x,y,angle:side*between(.15,1.03),len:between(31,88),wide:between(.5,1.1),t:f.t*.34+rand()*2});
+    leaves.push({x,y,angle:side*between(.15,1.03),len:between(31,88),wide:between(.5,1.1),t:f.t+1.4+rand()});
   }
   for(const [x,y,a] of [[305,553,-.83],[335,528,.96],[296,500,-1.22],[354,500,.48]]){
     leaves.push({x,y,angle:a,len:57,wide:.69,t:2.3});
@@ -175,10 +177,20 @@ function makeBouquet(){
   }
   function greenery(c,time){
     for(const f of stems){
-      const p=ease((time-(f.t-3)*.39)/2.7);
+      const p=ease((time-f.t)/growth);
       if(!p)continue;
       c.save();
-      if(p<1)c.setLineDash([(f.end-f.y+135)*p,1500]);
+      if(p<1){
+        // El tallo nace abajo y también se prolonga desde la base de la flor.
+        const span=f.end-f.y;
+        c.globalAlpha=.42*ease(p*4);
+        path(c,f.curve,null,"#859333",f.thick*.65);
+        c.globalAlpha=1;
+        c.beginPath();
+        c.rect(0,f.end-span*.7*p,640,span*.7*p+6);
+        c.rect(0,f.y-5,640,span*.3*p+6);
+        c.clip();
+      }
       path(c,f.curve,null,"#242003",f.thick+1);
       path(c,f.curve,null,["#70701e","#555e12","#918627"][f.shade],f.thick);
       c.translate(-f.thick*.22,0);
@@ -269,7 +281,7 @@ function makeBouquet(){
     c.restore();
   }
   function flower(c,f,t){
-    const p=clamp((t-f.start)/2.36,0,1);
+    const p=clamp((t-f.start)/growth,0,1);
     if(!p)return;
     c.save();
     const breeze=sin(.97*t+f.phase);
@@ -437,16 +449,17 @@ function makeBouquet(){
       for(let i=0;i<6;i++){
         const d=f.r*(.2+i*.133),u=sin(v.a)*d,b=-cos(v.a)*d*f.tilt;
         travel(f.x+u*cos(f.angle)-b*sin(f.angle),f.y+u*sin(f.angle)+b*cos(f.angle),
-          f.start+2.36*(v.delay+.16+.24*i/5),i?"#fff1d9":"#ffb62f");
+          f.start+growth*(v.delay+.16+.24*i/5),i?"#fff1d9":"#ffb62f");
       }
     }
   }
   for(const f of stems){
     for(let i=0;i<28;i++){
       const p=i/28;
-      travel(p<.5?f.foot+(f.neck-f.foot)*2*p:f.neck+(f.x-f.neck)*(2*p-1),
-        p<.5?f.end+(569-f.end)*2*p:569+(f.y-569)*(2*p-1),
-        .46+(f.t-3)*.39+2.25*p,"#b6c364");
+      const y=f.end+(f.y-f.end)*p;
+      const x=y>569?f.foot+(f.neck-f.foot)*(f.end-y)/(f.end-569):
+        f.neck+(f.x-f.neck)*(569-y)/(569-f.y);
+      travel(x,y,f.t+growth*Math.acos(1-2*Math.min(p/.7,(1-p)/.3))/Math.PI,"#b6c364");
     }
   }
   for(let i=0;i<320;i++){
@@ -491,7 +504,7 @@ function makeBouquet(){
     field.clearRect(0,0,568,960);
     field.save();
     field.translate(-36,0);
-    if(t>6&&!green){
+    if(t>=growthEnd&&!green){
       const g=layer(592,960);g.translate(-24,30);greenery(g,10);green=g.canvas;
     }
     if(!lit&&t>=9.8){
@@ -586,45 +599,65 @@ function flowerScene(elapsed=0,snapshot=null){
 function makeIntro(elapsed=0){
   // Palabras más grandes durante el vuelo; el zoom usa la rejilla fina.
   const nx=44,ny=260,tw=36,th=11;
-  const atlas=surface(nx*tw,ny*th);
+  const texture=document.createElement("canvas");
+  texture.width=nx*tw; texture.height=ny*th;
+  const atlas=texture.getContext("2d");
   const spark=surface(144,44);
   spark.scale(144/step,44/ch);
   lettering(spark);
   spark.fillStyle="#ffd0e5";
   spark.fillText(WORD,0,ascent);
-  const settled=surface(Math.round(photo.naturalWidth*fitScale*dpr),
-                        Math.round(photo.naturalHeight*fitScale*dpr));
+  // Un único espacio de dibujo evita recolocar palabras al girar el teléfono.
+  const settled=surface(texture.width,texture.height);
+  let seed=271828;
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
   const cells=[];
-  atlas.scale(tw/step,th/ch);
-  lettering(atlas);
-  const line=(WORD+" ").repeat(nx);
+  // Una sola palabra medida evita diferencias de espaciado entre Safari y Chromium.
+  const stamp=document.createElement("canvas");
+  stamp.width=tw*3;stamp.height=th*3;
+  const glyph=stamp.getContext("2d");
+  glyph.scale(stamp.width/step,stamp.height/ch);
+  lettering(glyph);
+  glyph.fillText(WORD,0,ascent);
+  glyph.strokeText(WORD,0,ascent);
   for(let j=0;j<ny;j++){
-    atlas.fillText(line,0,j*ch+ascent);
-    atlas.strokeText(line,0,j*ch+ascent);
-    const n=nx-j%2;
-    for(let i=0;i<n;i++){
-      const u=(i+.5)/n-.4,v=(j+.5)/ny-.34;
-      const angle=Math.random()*Math.PI*2;
-      const distance=.22+Math.random()*.58;
-      cells.push({i,j,n,rank:Math.hypot(u*.65,v)+Math.random()*.22,
+    // Solo se desplazan las letras; el color conserva su posición.
+    const shift=(j*13)%tw;
+    for(let i=shift?-1:0;i<nx;i++){
+      const left=i*tw+shift;
+      atlas.drawImage(stamp,left,j*th,tw,th);
+      const a=Math.max(0,left),width=Math.min(texture.width,left+tw)-a;
+      const u=(a+width/2)/texture.width-.4,v=(j+.5)/ny-.34;
+      const angle=random()*Math.PI*2;
+      const distance=.22+random()*.58;
+      cells.push({a,width,j,rank:Math.hypot(u*.65,v)+random()*.22,
         vx:Math.cos(angle)*distance,vy:Math.sin(angle)*distance,
-        size:Math.random()**4});
+        size:random()**4});
     }
   }
   cells.sort((a,b)=>a.rank-b.rank);
-  atlas.resetTransform();
-  atlas.globalCompositeOperation="multiply";
-  atlas.drawImage(colorField,0,0,nx*tw,ny*th);
-  atlas.globalCompositeOperation="screen";
-  atlas.globalAlpha=.32;
-  atlas.drawImage(atlas.canvas,0,0);
+  atlas.globalCompositeOperation="source-in";
+  atlas.drawImage(photo,0,0,texture.width,texture.height);
+  atlas.globalCompositeOperation="source-atop";
+  atlas.globalAlpha=.38;
+  atlas.drawImage(colorField,0,0,texture.width,texture.height);
   const W=settled.canvas.width,H=settled.canvas.height;
   const dy=H/ny;
+  for(const cell of cells){
+    const dx=cell.width;
+    cell.x=cell.a+dx/2;
+    cell.y=(cell.j+.5)*dy;
+    const pad=dx*(2.4+cell.size*8)/2;
+    cell.sx=clamp(cell.x+W*(cell.vx-1.3*cell.vy),pad,W-pad);
+    cell.sy=clamp(cell.y+W*(cell.vy+1.3*cell.vx),pad*.32,H-pad*.32);
+    cell.cx=clamp(cell.x+W*cell.vx*.42,pad,W-pad);
+    cell.cy=clamp(cell.y+W*cell.vy*.42,pad*.32,H-pad*.32);
+  }
   let done=0,last=0;
   return {
     elapsed,
     frame(now){
-      if(last)this.elapsed+=Math.min(100,now-last);
+      if(last)this.elapsed+=now-last;
       last=now;
       const time=this.elapsed;
       if(time>=20000)return false;
@@ -632,29 +665,37 @@ function makeIntro(elapsed=0){
       const arrived=Math.min(cells.length,Math.max(0,Math.floor((time-1150)/interval)));
       // Cada palabra aterrizada se pinta una sola vez.
       while(done<arrived){
-        const {i,j,n}=cells[done++],dx=W/n;
-        const a=Math.round(i*dx),b=Math.round(j*dy);
-        settled.drawImage(atlas.canvas,i*tw,j*th,tw,th,a,b,
-          Math.round((i+1)*dx)-a,Math.round((j+1)*dy)-b);
+        const {a,width,j}=cells[done++];
+        settled.globalAlpha=.26;
+        settled.drawImage(photo,a*photo.naturalWidth/W,j*photo.naturalHeight/ny,
+          width*photo.naturalWidth/W,photo.naturalHeight/ny,a,j*th,width,th);
+        settled.globalAlpha=1;
+        settled.drawImage(texture,a,j*th,width,th,a,j*th,width,th);
       }
       ctx.fillStyle=BG;
       ctx.fillRect(0,0,canvas.width,canvas.height);
       ctx.save();
       ctx.translate(Math.round(x*dpr),Math.round(y*dpr));
+      ctx.scale(photo.naturalWidth*fitScale*dpr/W,photo.naturalHeight*fitScale*dpr/H);
+      ctx.imageSmoothingEnabled=true;
+      ctx.imageSmoothingQuality="medium";
+      ctx.drawImage(settled.canvas,0,0);
       ctx.globalCompositeOperation="lighter";
+      ctx.globalAlpha=.36;
       ctx.drawImage(settled.canvas,0,0);
       const end=Math.min(cells.length,arrived+Math.ceil(flight/interval));
       for(let k=done;k<end;k++){
         const p=(1150+(k+1)*interval-time)/flight;
         if(p>=1)break;
-        const {i,j,n,vx,vy,size}=cells[k],dx=W/n;
-        const drift=W*p*p,curve=p*1.3;
-        const a=(i+.5)*dx+drift*(vx-vy*curve);
-        const b=(j+.5)*dy+drift*(vy+vx*curve);
+        const c=cells[k],{j,size,width:dx}=c;
+        if(dx!==tw)continue;
+        const q=p*p,u=1-q;
+        const a=u*u*c.x+2*q*u*c.cx+q*q*c.sx;
+        const b=u*u*c.y+2*q*u*c.cy+q*q*c.sy;
         const s=1+p*p*(1.4+size*8);
         const fade=Math.min(1,(1-p)*5);
         ctx.globalAlpha=fade*(.34+.66*(1-p)**3);
-        ctx.drawImage(atlas.canvas,i*tw,j*th,tw,th,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
+        ctx.drawImage(texture,c.a,j*th,tw,th,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
         if(size>.4){
           ctx.globalAlpha=fade*p*size*.85;
           ctx.drawImage(spark.canvas,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
@@ -776,7 +817,7 @@ function resize(){
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
-  if(intro)intro=intro.flowers?flowerScene(intro.elapsed):makeIntro(intro.elapsed);
+  if(intro?.flowers)intro=flowerScene(intro.elapsed);
   requestView();
 }
 function zoomAt(cx,cy,z){
