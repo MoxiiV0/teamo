@@ -117,9 +117,9 @@ function daisies(){
   shape("M255 644 Q-35 329 64 141 Q161 174 299 80 L501 182 Q536 325 282 648Z",paper,gold,3);
   shape("M63 141 Q118 377 256 559 Q65 397 63 141","#553022");
   shape("M502 182 Q463 384 275 591 L410 217Z","#643928");
-  const flowers=[[190,151,65,-.32],[293,117,70,.1],[392,176,66,.35],
-    [116,246,65,-.42],[222,218,61,.18],[310,222,62,-.1],[434,267,66,.45],
-    [152,329,75,-.35],[236,293,62,.2],[361,312,72,.3],[271,367,68,-.1],[187,395,52,-.44]];
+  const flowers=[[161,145,62,-.36],[273,112,69,.09],[388,154,65,.31],
+    [98,234,59,-.44],[206,224,65,-.16],[327,220,62,.23],[439,242,60,.46],
+    [136,328,69,-.3],[260,306,73,.1],[388,330,70,.32],[205,413,58,-.32],[318,406,64,.25]];
   for(const [a,b] of flowers){
     const stem=`M264 640 Q${(a+264)/2} 435 ${a} ${b}`;
     shape(stem,null,"#34502b",10);
@@ -145,29 +145,51 @@ function daisies(){
   shape("M64 141 Q-5 291 86 413 Q141 491 325 571 L260 655 Q-25 383 64 141",gradient(60,387,203,299,"#8c5032","#ffe5a5","#b27a48"),gold,3);
   shape("M504 178 Q465 396 193 547 L250 643 L284 639 Q486 380 504 178",gradient(239,480,348,574,"#ffe8ac","#ae7245","#663623","#e3ae6a"),gold,3);
   shape("M485 269 Q399 449 209 561 M66 326 Q122 463 227 525",null,"#ffe2a1",4);
+  // Ramitas de relleno y hojas entre las corolas.
+  for(const [a,b,rot] of [[124,194,-.85],[212,137,-.35],[338,138,.47],[426,205,.9],
+    [173,288,-1.1],[347,298,1.1],[234,392,-.58],[310,374,.7],[275,461,.1]]){
+    c.save();c.translate(a,b);c.rotate(rot);
+    for(const side of [-1,1]){
+      c.save();c.rotate(side*.48);
+      shape("M0 32 Q-40 -12 0 -81 Q35 -14 0 32",gradient(-19,0,19,0,"#124337","#709b50","#204e36"));
+      shape("M0 32 L0 -76",null,"#a3c173",1.4);
+      c.restore();
+    }
+    for(let i=-2;i<=2;i++){
+      const u=i*10,v=-40-Math.cos(i*4)*16;
+      shape(`M0 22 Q0 -22 ${u} ${v}`,null,"#b8be78",1.6);
+      for(let k=0;k<5;k++)oval(u+3*Math.cos(k*1.257),v+3*Math.sin(k*1.257),2.6,2.6,"#fff4e3");
+      oval(u,v,1.9,1.9,"#ffbc45");
+    }
+    c.restore();
+  }
   for(const [a,b,r,angle] of flowers){
     c.save();c.translate(a,b);c.rotate(angle);c.scale(1,.94-Math.abs(angle)*.33);
-    c.scale(.88,.88);
-    oval(2,6,r*.78,r*.78,"#432a28");
-    c.shadowColor="#25121dcc";c.shadowBlur=13;c.shadowOffsetY=7;
-    oval(0,0,r*.81,r*.81,"#3b2725");
+    c.scale(.96,.96);
+    c.shadowColor="#201327d9";c.shadowBlur=19;c.shadowOffsetY=10;
+    oval(0,0,r*.72,r*.72,"#48302b");
     c.shadowColor="transparent";
+    const petals=13+a%4;
     for(let k=0;k<2;k++){
-      for(let i=0;i<12;i++){
-        c.save();c.rotate(2*pi*(i+k*.49)/12);
-        c.scale(r/66,(r/66)*(1+.055*Math.sin(i*22+a))*(k?1:.82));
-        const white=gradient(-9,-14,9,-56,k?"#bc8040":"#674d41",k?"#fff6d9":"#9a8082",k?"#ffffff":"#ebdcda");
-        shape("M-3 -9 C-7 -23 -16 -57 -5 -65 Q0 -68 4 -65 C16 -59 7 -20 3 -9Z",white,k?"#baa5a1":"#6b4e47",1.6);
-        shape("M0 -20 Q-3 -34 0 -56",null,"#e7d7c6",1.1);
+      for(let i=0;i<petals;i++){
+        c.save();c.rotate(2*pi*(i+k*.49)/petals+.025*Math.sin(i*7+a));
+        c.scale(r/66*(.91+.08*Math.cos(i*3)),r/66*(1+.062*Math.sin(i*22+a))*(k?1:.86));
+        const white=k?gradient(-8,-15,7,-62,"#b58045","#ffedc3","#fffdf6","#ffffff","#e9e6ef"):
+          gradient(0,-15,0,-63,"#826057","#a096a4","#e8e4ee","#fff8f2");
+        shape("M-2 -10 C-5 -25 -14 -48 -9 -61 Q-6 -69 -1 -65 Q3 -69 7 -64 C15 -54 6 -24 2 -10Z",white,"#948496",.75);
+        shape("M-1 -16 Q-7 -39 -4 -57 M2 -19 Q7 -45 4 -59",null,"#ac87964d",.85);
+        shape("M0 -27 Q-2 -43 0 -61",null,"#ffffffca",1.5);
         c.restore();
       }
     }
-    const core=c.createRadialGradient(-6,-8,2,0,0,r*.33);
-    core.addColorStop(0,"#ffeb5d");core.addColorStop(.65,"#ffb400");core.addColorStop(1,"#994200");
-    oval(0,0,r*.33,r*.33,core);
-    for(let i=0;i<76;i++){
-      const d=r*.29*Math.sqrt(i/76);
-      oval(d*Math.cos(i*2.4),d*Math.sin(i*2.4),1.45,1.45,i%3?"#ffda31":"#bd6310");
+    const core=c.createRadialGradient(-5,-7,1,0,0,r*.31);
+    core.addColorStop(0,"#fff07d");core.addColorStop(.54,"#ffbf05");core.addColorStop(.87,"#e57602");core.addColorStop(1,"#853500");
+    oval(0,2,r*.32,r*.31,"#91521c99");
+    oval(0,0,r*.31,r*.31,core);
+    for(let i=0;i<145;i++){
+      const d=r*.297*Math.sqrt(i/145),u=d*Math.cos(i*2.4),v=d*Math.sin(i*2.4);
+      oval(u,v,1.25,1.35,i%4?"#ab4d0077":"#823700aa");
+      oval(u-.37,v-.63,.96,.92,i<90?"#ffea69":"#ffb817");
     }
     c.restore();
   }
@@ -223,7 +245,7 @@ function makeBouquet(){
     ctx.drawImage(layer.canvas,0,0);
     if(time>14200){
       ctx.globalCompositeOperation="source-over";
-      ctx.globalAlpha=.42*clamp((time-14200)/1400,0,1);
+      ctx.globalAlpha=.78*clamp((time-14200)/1400,0,1);
       ctx.drawImage(art,0,0,W,H);
     }
     for(let k=done;k<cells.length;k++){
@@ -526,6 +548,12 @@ function start(){
     activate({x:p.a,y:p.b},now);
   }
   function activate(p,now){
+    if(intro&&!intro.flowers){
+      intro=null;
+      tap=null;
+      requestView();
+      return;
+    }
     if(intro?.flowers&&intro.elapsed>=1500){
       intro=null;
       requestView();
