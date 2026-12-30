@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#060208">
 <meta name="robots" content="noindex,noarchive,noimageindex">
-<title>Te amo</title>
+<title>Te adoro mi Alejandra &lt;3</title>
+<meta property="og:title" content="Te adoro mi Alejandra &lt;3">
+<meta name="twitter:title" content="Te adoro mi Alejandra &lt;3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ff779d' d='M16 29C-15 10 9 -3 16 8C23 -3 47 10 16 29'/%3E%3C/svg%3E">
 <style>
   html,body {margin:0;background:#060208;overflow:hidden;overscroll-behavior:none}
@@ -91,8 +93,28 @@ function textPattern(dx,dy,X,Y){
   pattern.setTransform(new DOMMatrix([dx/tile.canvas.width,0,0,8*dy/tile.canvas.height,X,Y]));
   return pattern;
 }
-function renderView(){
+const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+let motion=null;
+function animateZoom(cx,cy,to,duration){
+  if(reduced.matches)return zoomAt(cx,cy,to);
+  motion={cx,cy,from:scale/fitScale,to,duration,start:performance.now(),sx:x,sy:y};
+  requestView();
+}
+function renderView(now){
   raf=0;
+  if(motion){
+    const m=motion;
+    const p=clamp((now-m.start)/m.duration,0,1);
+    const ease=p*p*(3-2*p);
+    const z=p===1?m.to:m.from*Math.pow(m.to/m.from,ease);
+    scale=z*fitScale;
+    x=m.cx-(m.cx-m.sx)*z/m.from;
+    y=m.cy-(m.cy-m.sy)*z/m.from;
+    constrain();
+    dirty=true;
+    if(p===1)motion=null;
+    else raf=requestAnimationFrame(renderView);
+  }
   const changed=dirty;
   dirty=false;
   const W=photo.naturalWidth*scale*dpr, H=photo.naturalHeight*scale*dpr;
@@ -142,7 +164,7 @@ function renderView(){
     copy(mid+previous,covered-previous);
   }
   ctx.restore();
-  if(covered<radius)raf=requestAnimationFrame(renderView);
+  if(covered<radius&&!raf)raf=requestAnimationFrame(renderView);
 }
 function requestView(){
   dirty=true;
@@ -150,7 +172,10 @@ function requestView(){
   if(!raf) raf=requestAnimationFrame(renderView);
 }
 function resize(){
-  const z=scale?scale/fitScale:1;
+  if(w===canvas.clientWidth&&h===canvas.clientHeight&&dpr===Math.min(MAXDPR,devicePixelRatio||1))return;
+  const intro=motion?.from===1.08&&motion.to===1;
+  motion=null;
+  const z=scale&&!intro?scale/fitScale:1;
   const u=scale?(w/2-x)/scale:photo.naturalWidth/2;
   const v=scale?(h/2-y)/scale:photo.naturalHeight/2;
   w=canvas.clientWidth; h=canvas.clientHeight;
@@ -165,17 +190,22 @@ function resize(){
   requestView();
 }
 function zoomAt(cx,cy,z){
+  motion=null;
   const next=fitScale*clamp(z,1,MAX_ZOOM);
   x=cx-(cx-x)*next/scale;
   y=cy-(cy-y)*next/scale;
   scale=next;
   requestView();
 }
-function toggle(cx,cy){zoomAt(cx,cy,scale/fitScale>1.01?1:5)}
+function toggle(cx,cy){animateZoom(cx,cy,scale/fitScale>1.1?1:5,850)}
 let tap=null;
 function start(){
   buildGrid();
   resize();
+  if(!reduced.matches){
+    zoomAt(w/2,h/2,1.08);
+    animateZoom(w/2,h/2,1,1550);
+  }
   requestAnimationFrame(()=>canvas.classList.add("ready"));
   let timer;
   window.addEventListener("resize",()=>{
@@ -196,6 +226,7 @@ function start(){
   });
   canvas.addEventListener("pointerdown",e=>{
     if(e.button!==0||pointers.size>=2)return;
+    motion=null;
     try{canvas.setPointerCapture(e.pointerId)}catch{}
     const a=e.clientX,b=e.clientY;
     pointers.set(e.pointerId,{x:a,y:b,a,b,moved:false,time:performance.now()});
