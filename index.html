@@ -25,7 +25,8 @@ const MAX_CELLS=160000, MAXDPR=2, H_FILL=1, V_FILL=.90, TEXT_STROKE=.05;
 const GAIN=1.12, MAX_ZOOM=24, BG="#060208";
 const canvas=document.querySelector("canvas"), ctx=canvas.getContext("2d",{alpha:false});
 const photo=new Image();
-let cols,rows,cw,ch,ascent,colorField,overview,overviewSoft,ink;
+let cols,rows,cw,ch,ascent,colorField,ink,step;
+const lines=new Map();
 let w,h,dpr,fitScale,scale,x,y,raf=0;
 const pointers=new Map();
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -46,6 +47,7 @@ function buildGrid(){
   lettering(ctx);
   const m=ctx.measureText(WORD);
   cw=m.width*H_FILL;
+  step=ctx.measureText(WORD+" ").width;
   ascent=m.actualBoundingBoxAscent||72;
   const height=Math.max(100,ascent+(m.actualBoundingBoxDescent||0));
   ch=height*V_FILL;
@@ -62,44 +64,6 @@ function buildGrid(){
   sample.drawImage(photo,0,0,cols,rows);
   colorField=sample.canvas;
 }
-function buildOverview(){
-  const stride=clamp(Math.round(fitScale*photo.naturalWidth*dpr*2/cols),7,
-    Math.floor(Math.sqrt(8000000*cw/ch/(rows*cols))));
-  const width=cols*stride, height=rows*Math.max(2,Math.round(stride*ch/cw));
-  const tile=surface(stride*4,Math.ceil(stride*4*ch/cw));
-  tile.fillStyle="#ccc";
-  tile.fillRect(0,0,tile.canvas.width,tile.canvas.height);
-  tile.scale(tile.canvas.width/cw,tile.canvas.height/ch);
-  lettering(tile);
-  for(let j=-1;j<=1;j++){
-    tile.fillText(WORD,0,ascent+j*ch);
-    tile.strokeText(WORD,0,ascent+j*ch);
-  }
-  const map=surface(width,height);
-  const pattern=map.createPattern(tile.canvas,"repeat");
-  const rowStep=height/rows;
-  // Desfasar los espacios evita una columna oscura cada seis letras.
-  pattern.setTransform(new DOMMatrix([stride/tile.canvas.width,0,
-    .38*stride/tile.canvas.height,rowStep/tile.canvas.height,0,0]));
-  map.fillStyle=pattern;
-  map.fillRect(0,0,width,height);
-  map.globalCompositeOperation="multiply";
-  map.imageSmoothingQuality="high";
-  map.drawImage(colorField,0,0,width,height);
-  overview=map.canvas;
-  const soft=surface(width,height);
-  soft.drawImage(overview,0,0);
-  if("filter" in soft){
-    soft.filter=`blur(${.20*stride}px)`;
-    soft.drawImage(overview,0,0);
-    soft.filter="none";
-  }else{
-    const small=surface(cols,rows);
-    small.drawImage(overview,0,0,cols,rows);
-    soft.drawImage(small.canvas,0,0,width,height);
-  }
-  overviewSoft=soft.canvas;
-}
 function constrain(){
   const width=scale*photo.naturalWidth, height=scale*photo.naturalHeight;
   x=width<=w?(w-width)/2:clamp(x,w-width,0);
@@ -114,10 +78,11 @@ function renderView(){
   ctx.fillRect(0,0,canvas.width,canvas.height);
   ctx.imageSmoothingEnabled=true;
   ctx.imageSmoothingQuality="high";
-  if(scale/fitScale<=2){
-    ctx.drawImage(overviewSoft,X,Y,W,H);
-    return;
-  }
+  const t=clamp((scale/fitScale-2)/2.5,0,1);
+  const reveal=t*t*(3-2*t);
+  if(reveal<1)ctx.drawImage(photo,X,Y,W,H);
+  if(!reveal)return;
+  if(!ink)ink=surface(canvas.width,canvas.height);
   const dx=W/cols,dy=H/rows;
   const left=Math.max(0,Math.floor(-X/dx)),right=Math.min(cols,Math.ceil((canvas.width-X)/dx));
   const top=Math.max(0,Math.floor(-Y/dy)-1),bottom=Math.min(rows,Math.ceil((canvas.height-Y)/dy)+1);
@@ -125,33 +90,33 @@ function renderView(){
   ctx.beginPath();
   ctx.rect(X,Y,W,H);
   ctx.clip();
-  ctx.globalAlpha=.50;
-  ctx.drawImage(colorField,X,Y,W,H);
-  ctx.globalAlpha=1;
   // Máscara vectorial a resolución de pantalla: se tiñe con una muestra por palabra.
   ink.setTransform(1,0,0,1,0,0);
   ink.globalCompositeOperation="source-over";
-  ink.fillStyle="black";
+  ink.fillStyle="#707070";
   ink.fillRect(0,0,canvas.width,canvas.height);
-  ink.setTransform(dx/cw,0,0,dy/ch,X,Y);
+  ink.setTransform(dx/step,0,0,dy/ch,X,Y);
   lettering(ink);
   const stroke=clamp((dy-5)/10,.15,1);
   ink.lineWidth*=stroke;
-  const wordWidth=cw*.95;
+  // Una llamada por fila visible, con el texto a la escala real del zoom.
+  const count=right-left+1;
+  if(!lines.has(count))lines.set(count,(WORD+" ").repeat(count));
+  const line=lines.get(count);
   for(let j=top;j<bottom;j++){
-    const baseline=j*ch+ascent,offset=((j*0.381966)%1)*cw;
-    for(let i=left-1;i<right;i++){
-      const a=i*cw+offset;
-      ink.fillText(WORD,a,baseline,wordWidth);
-      if(dy>6)ink.strokeText(WORD,a,baseline,wordWidth);
-    }
+    const baseline=j*ch+ascent,a=(left-1+(j*.381966)%1)*step;
+    ink.fillText(line,a,baseline);
+    if(dy>6)ink.strokeText(line,a,baseline);
   }
   ink.setTransform(1,0,0,1,0,0);
   ink.globalCompositeOperation="multiply";
   ink.imageSmoothingEnabled=true;
   ink.drawImage(colorField,X,Y,W,H);
-  ctx.globalCompositeOperation="lighter";
-  ctx.globalAlpha=.64;
+  ink.globalCompositeOperation="lighter";
+  ink.globalAlpha=.12;
+  ink.drawImage(colorField,X,Y,W,H);
+  ink.globalAlpha=1;
+  ctx.globalAlpha=reveal;
   ctx.drawImage(ink.canvas,0,0);
   ctx.restore();
 }
@@ -167,12 +132,10 @@ function resize(){
   if(!w||!h)return;
   dpr=Math.min(MAXDPR,devicePixelRatio||1);
   canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
-  ink=surface(canvas.width,canvas.height);
+  ink=null;
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
-  buildGrid();
-  buildOverview();
   requestView();
 }
 function zoomAt(cx,cy,z){
@@ -185,6 +148,7 @@ function zoomAt(cx,cy,z){
 function toggle(cx,cy){zoomAt(cx,cy,scale/fitScale>1.01?1:5)}
 let tap=null;
 function start(){
+  buildGrid();
   resize();
   requestAnimationFrame(()=>canvas.classList.add("ready"));
   let timer;
