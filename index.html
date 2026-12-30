@@ -26,7 +26,8 @@ const GAIN=1.12, MAX_ZOOM=24, BG="#060208";
 const canvas=document.querySelector("canvas"), ctx=canvas.getContext("2d",{alpha:false});
 const photo=new Image();
 let cols,rows,cw,ch,ascent,colorField,ink,step;
-const lines=new Map();
+let pattern,patternWidth=0,covered=0,dirty=true;
+const tile=surface(1,1);
 let w,h,dpr,fitScale,scale,x,y,raf=0;
 const pointers=new Map();
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -69,58 +70,82 @@ function constrain(){
   x=width<=w?(w-width)/2:clamp(x,w-width,0);
   y=height<=h?(h-height)/2:clamp(y,h-height,0);
 }
+// Ocho filas escalonadas, rasterizadas de nuevo al cambiar de escala.
+function textPattern(dx,dy,X,Y){
+  if(patternWidth!==dx){
+    tile.canvas.width=Math.ceil(dx*2);
+    tile.canvas.height=Math.ceil(dy*8*2);
+    tile.fillStyle="#757575";
+    tile.fillRect(0,0,tile.canvas.width,tile.canvas.height);
+    tile.scale(tile.canvas.width/step,tile.canvas.height/(8*ch));
+    lettering(tile);
+    tile.lineWidth*=clamp((dy-5)/15,.08,.65);
+    for(let j=0;j<8;j++){
+      const a=((j*3)%8/8-1)*step,b=j*ch+ascent;
+      tile.fillText(WORD+" "+WORD,a,b);
+      if(dy>6)tile.strokeText(WORD+" "+WORD,a,b);
+    }
+    pattern=ink.createPattern(tile.canvas,"repeat");
+    patternWidth=dx;
+  }
+  pattern.setTransform(new DOMMatrix([dx/tile.canvas.width,0,0,8*dy/tile.canvas.height,X,Y]));
+  return pattern;
+}
 function renderView(){
   raf=0;
+  const changed=dirty;
+  dirty=false;
   const W=photo.naturalWidth*scale*dpr, H=photo.naturalHeight*scale*dpr;
   const X=x*dpr,Y=y*dpr;
-  ctx.setTransform(1,0,0,1,0,0);
-  ctx.fillStyle=BG;
-  ctx.fillRect(0,0,canvas.width,canvas.height);
-  ctx.imageSmoothingEnabled=true;
-  ctx.imageSmoothingQuality="high";
   const t=clamp((scale/fitScale-2)/2.5,0,1);
   const reveal=t*t*(3-2*t);
-  if(reveal<1)ctx.drawImage(photo,X,Y,W,H);
-  if(!reveal)return;
+  const width=canvas.width,height=canvas.height,mid=Math.floor(height/2);
+  const radius=Math.ceil(height/2);
+  if(changed){
+    ctx.fillStyle=BG;
+    ctx.fillRect(0,0,width,height);
+    ctx.imageSmoothingQuality=scale*dpr<1?"high":"low";
+    if(reveal<1||covered<radius)ctx.drawImage(photo,X,Y,W,H);
+  }
+  if(!reveal){covered=0;return}
   if(!ink)ink=surface(canvas.width,canvas.height);
   const dx=W/cols,dy=H/rows;
-  const left=Math.max(0,Math.floor(-X/dx)),right=Math.min(cols,Math.ceil((canvas.width-X)/dx));
-  const top=Math.max(0,Math.floor(-Y/dy)-1),bottom=Math.min(rows,Math.ceil((canvas.height-Y)/dy)+1);
+  const previous=changed?0:covered;
+  // Dos franjas nuevas por fotograma. Al mover la foto se conserva el avance.
+  covered=Math.min(radius,covered+Math.ceil(radius/14));
+  const mask=textPattern(dx,dy,X,Y);
   ctx.save();
   ctx.beginPath();
   ctx.rect(X,Y,W,H);
   ctx.clip();
-  // Máscara vectorial a resolución de pantalla: se tiñe con una muestra por palabra.
-  ink.setTransform(1,0,0,1,0,0);
-  ink.globalCompositeOperation="source-over";
-  ink.fillStyle="#707070";
-  ink.fillRect(0,0,canvas.width,canvas.height);
-  ink.setTransform(dx/step,0,0,dy/ch,X,Y);
-  lettering(ink);
-  const stroke=clamp((dy-5)/10,.15,1);
-  ink.lineWidth*=stroke;
-  // Una llamada por fila visible, con el texto a la escala real del zoom.
-  const count=right-left+1;
-  if(!lines.has(count))lines.set(count,(WORD+" ").repeat(count));
-  const line=lines.get(count);
-  for(let j=top;j<bottom;j++){
-    const baseline=j*ch+ascent,a=(left-1+(j*.381966)%1)*step;
-    ink.fillText(line,a,baseline);
-    if(dy>6)ink.strokeText(line,a,baseline);
-  }
-  ink.setTransform(1,0,0,1,0,0);
+  ink.save();
+  ink.beginPath();
+  ink.rect(0,mid-covered,width,covered-previous);
+  ink.rect(0,mid+previous,width,covered-previous);
+  ink.clip();
+  ink.fillStyle=mask;
+  ink.fillRect(0,mid-covered,width,2*covered);
   ink.globalCompositeOperation="multiply";
   ink.imageSmoothingEnabled=true;
   ink.drawImage(colorField,X,Y,W,H);
   ink.globalCompositeOperation="lighter";
   ink.globalAlpha=.12;
   ink.drawImage(colorField,X,Y,W,H);
-  ink.globalAlpha=1;
+  ink.restore();
   ctx.globalAlpha=reveal;
-  ctx.drawImage(ink.canvas,0,0);
+  function copy(y,h){
+    ctx.drawImage(ink.canvas,0,y,width,h,0,y,width,h);
+  }
+  if(!previous)copy(mid-covered,covered*2);
+  else{
+    copy(mid-covered,covered-previous);
+    copy(mid+previous,covered-previous);
+  }
   ctx.restore();
+  if(covered<radius)raf=requestAnimationFrame(renderView);
 }
 function requestView(){
+  dirty=true;
   constrain();
   if(!raf) raf=requestAnimationFrame(renderView);
 }
@@ -133,6 +158,7 @@ function resize(){
   dpr=Math.min(MAXDPR,devicePixelRatio||1);
   canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
   ink=null;
+  covered=patternWidth=0;
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
