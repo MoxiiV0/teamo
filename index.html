@@ -239,6 +239,27 @@ function makeBouquet(){
   };
 }
 let intro=null;
+function flowerScene(elapsed=0,snapshot=null){
+  let last=0,bouquet=null;
+  return {
+    flowers:true,elapsed,
+    frame(now){
+      if(last)this.elapsed+=Math.min(100,now-last);
+      last=now;
+      ctx.fillStyle=BG;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      if(this.elapsed<2200){
+        const f=this.elapsed/2200;
+        ctx.globalAlpha=1-f*f*(3-2*f);
+        if(snapshot)ctx.drawImage(snapshot,0,0);
+        else ctx.drawImage(photo,x*dpr,y*dpr,photo.naturalWidth*scale*dpr,photo.naturalHeight*scale*dpr);
+        ctx.globalAlpha=1;
+      }else snapshot=null;
+      if(this.elapsed>400&&!bouquet)bouquet=makeBouquet();
+      return this.elapsed<1500||bouquet(this.elapsed-1500);
+    }
+  };
+}
 function makeIntro(elapsed=0){
   // Palabras más grandes durante el vuelo; el zoom usa la rejilla fina.
   const nx=44,ny=260,tw=36,th=11;
@@ -276,30 +297,14 @@ function makeIntro(elapsed=0){
   atlas.drawImage(atlas.canvas,0,0);
   const W=settled.canvas.width,H=settled.canvas.height;
   const dy=H/ny;
-  let done=0,last=0,bouquet=null;
+  let done=0,last=0;
   return {
     elapsed,
     frame(now){
       if(last)this.elapsed+=Math.min(100,now-last);
       last=now;
       const time=this.elapsed;
-      if(time>=20000){
-        if(!bouquet){
-          cells.length=0;
-          atlas.canvas.width=settled.canvas.width=1;
-          bouquet=makeBouquet();
-        }
-        ctx.fillStyle=BG;
-        ctx.fillRect(0,0,canvas.width,canvas.height);
-        if(time<24700){
-          const f=clamp((time-22500)/2200,0,1);
-          ctx.globalAlpha=1-f*f*(3-2*f);
-          ctx.drawImage(photo,x*dpr,y*dpr,W,H);
-          ctx.globalAlpha=1;
-        }
-        if(time>=24000)return bouquet(time-24000);
-        return true;
-      }
+      if(time>=20000)return false;
       const interval=16900/cells.length,flight=1700;
       const arrived=Math.min(cells.length,Math.max(0,Math.floor((time-1150)/interval)));
       // Cada palabra aterrizada se pinta una sola vez.
@@ -357,8 +362,12 @@ function renderView(now){
       raf=requestAnimationFrame(renderView);
       return;
     }
-    intro={elapsed:intro.elapsed,frame:()=>false};
-    return;
+    if(intro.flowers){
+      intro={flowers:true,elapsed:intro.elapsed,frame:()=>false};
+      return;
+    }
+    intro=null;
+    dirty=true;
   }
   if(motion){
     const m=motion;
@@ -444,7 +453,7 @@ function resize(){
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
-  if(intro)intro=makeIntro(intro.elapsed);
+  if(intro)intro=intro.flowers?flowerScene(intro.elapsed):makeIntro(intro.elapsed);
   requestView();
 }
 function zoomAt(cx,cy,z){
@@ -512,7 +521,7 @@ function start(){
     pointers.delete(e.pointerId);
     const now=performance.now();
     if(p.moved||e.type!=="pointerup"||now-p.time>400){tap=null;return}
-    if(intro?.elapsed>=24000){
+    if(intro?.flowers&&intro.elapsed>=1500){
       intro=null;
       requestView();
       tap={x:p.x,y:p.y,time:now};
@@ -520,7 +529,17 @@ function start(){
     }
     if(tap&&now-tap.time<350&&Math.hypot(p.x-tap.x,p.y-tap.y)<28){
       toggle(p.x,p.y);tap=null;
-    }else tap={x:p.x,y:p.y,time:now};
+    }else{
+      tap={x:p.x,y:p.y,time:now};
+      const inside=p.x>=x&&p.x<=x+photo.naturalWidth*scale&&
+        p.y>=y&&p.y<=y+photo.naturalHeight*scale;
+      if(inside&&(!intro||(!intro.flowers&&intro.elapsed>=18300))){
+        const snapshot=surface(canvas.width,canvas.height);
+        snapshot.drawImage(canvas,0,0);
+        intro=flowerScene(0,snapshot.canvas);
+        requestView();
+      }
+    }
   }
   for(const type of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(type,release);
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
