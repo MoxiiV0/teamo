@@ -514,6 +514,26 @@ function makeBouquet(){
     ctx.restore();
   }
   let green=null,lit=false;
+  function drawBow(c,time){
+    // El lazo respira y sus cabos se mecen con un vaivén corto y desfasado.
+    const motion=still?0:ease((time-9.8)/2);
+    const tilt=.007*sin(.93*time);
+    function piece(i,angle,sx,sy){
+      c.save();
+      c.rotate((tilt+angle)*motion);
+      c.scale(1+(sx-1)*motion,1+(sy-1)*motion);
+      c.drawImage(bow[i],-174,-84,348,350);
+      c.restore();
+    }
+    c.save();c.translate(318,570);c.rotate(-.017);
+    piece(0,.030*sin(1.39*time-.75)+.010*sin(2.25*time+.45),
+      1+.017*sin(1.07*time-.3),1+.011*sin(1.3*time+.6));
+    piece(1,.017*sin(1.52*time+.25)+.005*sin(2.6*time),
+      1+.019*sin(1.16*time+.9),1+.012*sin(1.37*time-.2));
+    piece(2,.011*sin(1.4*time-.35),
+      1+.012*sin(1.16*time+.9),1+.008*sin(1.37*time-.2));
+    c.restore();
+  }
   return ms=>{
     const t=still?14:ms/1000;
     ctx.save();ctx.imageSmoothingQuality="low";
@@ -541,12 +561,11 @@ function makeBouquet(){
     if(!lit&&t>=9.8){
       const g=green.getContext("2d");
       for(const f of blooms)halo(g,f.x,f.y,f.r*1.32,"#ffc46729");
-      g.translate(318,570);g.rotate(-.017);
-      for(const piece of bow)g.drawImage(piece,-174,-84,348,350);
       lit=true;
     }
     if(green)field.drawImage(green,24,-30,592,960);
     else greenery(field,t);
+    if(lit)drawBow(field,t);
     for(const f of blooms){
       if(t<f.start)continue;
       if(!lit){
