@@ -94,14 +94,111 @@ function textPattern(dx,dy,X,Y){
   return pattern;
 }
 const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+let intro=null;
+function makeIntro(elapsed=0){
+  // Palabras más grandes durante el vuelo; el zoom usa la rejilla fina.
+  const nx=44,ny=260,tw=36,th=11;
+  const atlas=surface(nx*tw,ny*th);
+  const spark=surface(144,44);
+  spark.scale(144/step,44/ch);
+  lettering(spark);
+  spark.fillStyle="#ffd0e5";
+  spark.fillText(WORD,0,ascent);
+  const settled=surface(Math.round(photo.naturalWidth*fitScale*dpr),
+                        Math.round(photo.naturalHeight*fitScale*dpr));
+  const cells=[];
+  atlas.scale(tw/step,th/ch);
+  lettering(atlas);
+  const line=(WORD+" ").repeat(nx);
+  for(let j=0;j<ny;j++){
+    atlas.fillText(line,0,j*ch+ascent);
+    atlas.strokeText(line,0,j*ch+ascent);
+    const n=nx-j%2;
+    for(let i=0;i<n;i++){
+      const u=(i+.5)/n-.4,v=(j+.5)/ny-.34;
+      const angle=Math.random()*Math.PI*2;
+      const distance=.22+Math.random()*.58;
+      cells.push({i,j,n,rank:Math.hypot(u*.65,v)+Math.random()*.22,
+        vx:Math.cos(angle)*distance,vy:Math.sin(angle)*distance,
+        size:Math.random()**4});
+    }
+  }
+  cells.sort((a,b)=>a.rank-b.rank);
+  atlas.resetTransform();
+  atlas.globalCompositeOperation="multiply";
+  atlas.drawImage(colorField,0,0,nx*tw,ny*th);
+  atlas.globalCompositeOperation="screen";
+  atlas.globalAlpha=.32;
+  atlas.drawImage(atlas.canvas,0,0);
+  const W=settled.canvas.width,H=settled.canvas.height;
+  const dy=H/ny;
+  let done=0,last=0;
+  return {
+    elapsed,
+    frame(now){
+      if(last)this.elapsed+=Math.min(100,now-last);
+      last=now;
+      const time=this.elapsed;
+      const interval=16900/cells.length,flight=1700;
+      const arrived=Math.min(cells.length,Math.max(0,Math.floor((time-1150)/interval)));
+      // Cada palabra aterrizada se pinta una sola vez.
+      while(done<arrived){
+        const {i,j,n}=cells[done++],dx=W/n;
+        const a=Math.round(i*dx),b=Math.round(j*dy);
+        settled.drawImage(atlas.canvas,i*tw,j*th,tw,th,a,b,
+          Math.round((i+1)*dx)-a,Math.round((j+1)*dy)-b);
+      }
+      ctx.fillStyle=BG;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.save();
+      ctx.translate(Math.round(x*dpr),Math.round(y*dpr));
+      ctx.globalCompositeOperation="lighter";
+      ctx.drawImage(settled.canvas,0,0);
+      const end=Math.min(cells.length,arrived+Math.ceil(flight/interval));
+      for(let k=done;k<end;k++){
+        const p=(1150+(k+1)*interval-time)/flight;
+        if(p>=1)break;
+        const {i,j,n,vx,vy,size}=cells[k],dx=W/n;
+        const drift=W*p*p,curve=p*1.3;
+        const a=(i+.5)*dx+drift*(vx-vy*curve);
+        const b=(j+.5)*dy+drift*(vy+vx*curve);
+        const s=1+p*p*(1.4+size*8);
+        const fade=Math.min(1,(1-p)*5);
+        ctx.globalAlpha=fade*(.34+.66*(1-p)**3);
+        ctx.drawImage(atlas.canvas,i*tw,j*th,tw,th,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
+        if(size>.4){
+          ctx.globalAlpha=fade*p*size*.85;
+          ctx.drawImage(spark.canvas,a-dx*s/2,b-dy*s/2,dx*s,dy*s);
+        }
+      }
+      if(time>18300){
+        const f=clamp((time-18300)/1700,0,1);
+        ctx.globalCompositeOperation="source-over";
+        ctx.globalAlpha=f*f*(3-2*f);
+        ctx.drawImage(photo,0,0,W,H);
+      }
+      ctx.restore();
+      return time<20000;
+    }
+  };
+}
 let motion=null;
 function animateZoom(cx,cy,to,duration){
+  intro=null;
   if(reduced.matches)return zoomAt(cx,cy,to);
   motion={cx,cy,from:scale/fitScale,to,duration,start:performance.now(),sx:x,sy:y};
   requestView();
 }
 function renderView(now){
   raf=0;
+  if(intro){
+    if(intro.frame(now)){
+      raf=requestAnimationFrame(renderView);
+      return;
+    }
+    intro=null;
+    dirty=true;
+  }
   if(motion){
     const m=motion;
     const p=clamp((now-m.start)/m.duration,0,1);
@@ -173,9 +270,8 @@ function requestView(){
 }
 function resize(){
   if(w===canvas.clientWidth&&h===canvas.clientHeight&&dpr===Math.min(MAXDPR,devicePixelRatio||1))return;
-  const intro=motion?.from===1.08&&motion.to===1;
   motion=null;
-  const z=scale&&!intro?scale/fitScale:1;
+  const z=scale?scale/fitScale:1;
   const u=scale?(w/2-x)/scale:photo.naturalWidth/2;
   const v=scale?(h/2-y)/scale:photo.naturalHeight/2;
   w=canvas.clientWidth; h=canvas.clientHeight;
@@ -187,9 +283,11 @@ function resize(){
   fitScale=Math.min(w/photo.naturalWidth,h/photo.naturalHeight);
   scale=fitScale*z;
   x=w/2-u*scale;y=h/2-v*scale;
+  if(intro)intro=makeIntro(intro.elapsed);
   requestView();
 }
 function zoomAt(cx,cy,z){
+  intro=null;
   motion=null;
   const next=fitScale*clamp(z,1,MAX_ZOOM);
   x=cx-(cx-x)*next/scale;
@@ -202,10 +300,7 @@ let tap=null;
 function start(){
   buildGrid();
   resize();
-  if(!reduced.matches){
-    zoomAt(w/2,h/2,1.08);
-    animateZoom(w/2,h/2,1,1550);
-  }
+  if(!reduced.matches)intro=makeIntro();
   requestAnimationFrame(()=>canvas.classList.add("ready"));
   let timer;
   window.addEventListener("resize",()=>{
