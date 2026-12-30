@@ -279,7 +279,12 @@ function makeBouquet(){
     if(p===1&&!f.image){
       const b=layer(252,252,clamp(density*f.r/100,1.5,3));
       b.translate(126,126);paintBloom(b,f,1);
-      f.image=b.canvas;f.petals=[];f.disk=null;
+      const shaded=layer(252,252,b.canvas.width/252);
+      shaded.shadowBlur=b.canvas.width*.032;
+      shaded.shadowOffsetY=b.canvas.width*.013;
+      shaded.shadowColor="#160904ed";
+      shaded.drawImage(b.canvas,0,0,252,252);
+      f.image=shaded.canvas;f.petals=[];f.disk=null;
     }
     if(f.image)c.drawImage(f.image,-126,-126,252,252);
     else paintBloom(c,f,p);
@@ -338,6 +343,134 @@ function makeBouquet(){
   const stars=blooms.map(f=>({x:f.x+f.r*cos(f.phase)*.78,y:f.y+f.r*f.tilt*sin(f.phase)*.82,
     p:rand()*tau,v:between(.82,1.43),start:f.start+1.5}));
   stars.push({x:142,y:113,p:1,v:1.2,start:3},{x:536,y:304,p:2,v:.82,start:4},{x:137,y:510,p:4,v:1.35,start:6});
+  // La ilustración solo aporta color. La tinta visible son caracteres.
+  const field=layer(568,960,1.25);
+  const tokens=[
+    ["(;)", "margarita01()", "margarita{}bloom()02"],
+    ["|;", "stem1|", "stem(7)"],
+    [";,", "leaf3;", "leaf(8)"],
+    ["*", "*o0", "@*9"],
+    ["=-", "bow5()", "ribbon[4]"],
+    ["~", "petal", "petal6"]
+  ];
+  const alphabet="bold 9px Consolas,'Courier New',monospace";
+  const nx=160,ny=204,cellW=568/nx,cellH=960/ny;
+  const cw=6,ch=9,ow=cw*nx,oh=ch*ny;
+  const sampler=document.createElement("canvas");
+  sampler.width=nx;sampler.height=ny;
+  const sample=sampler.getContext("2d",{willReadFrequently:true});
+  const output=surface(ow,oh),pixels=output.createImageData(ow,oh);
+  const data=pixels.data;
+  const chars=Array.from(new Set(tokens.flat().join("")));
+  const sheet=layer(cw*chars.length,ch,2);
+  sheet.font=alphabet;sheet.fillStyle="#fff";sheet.textAlign="center";
+  sheet.textBaseline="middle";
+  chars.forEach((char,i)=>sheet.fillText(char,(i+.5)*cw,ch*.5+.3));
+  const atlas=layer(cw*chars.length,ch,1);
+  atlas.drawImage(sheet.canvas,0,0,cw*chars.length,ch);
+  const alpha=atlas.getImageData(0,0,cw*chars.length,ch).data;
+  const inkTable=chars.map((char,i)=>{
+    const coverage=new Float32Array(cw*ch);
+    for(let j=0;j<ch;j++)for(let k=0;k<cw;k++){
+      const a=alpha[4*((j*chars.length+i)*cw+k)+3]/255;
+      coverage[j*cw+k]=.5+.5*Math.min(1,a*1.45);
+    }
+    return coverage;
+  });
+  const glyphs=tokens.map(group=>group.map(seq=>Array.from(seq,c=>inkTable[chars.indexOf(c)])));
+  const looseMask=layer(54,108,2);
+  looseMask.font="bold 17px Consolas,'Courier New',monospace";
+  looseMask.fillStyle="#fff";
+  for(let j=0;j<7;j++)looseMask.fillText(tokens[5][j%2+1],0,14+j*15);
+  for(const f of falling){
+    const sprite=layer(54,108,2);
+    sprite.drawImage(f.image,0,0,54,108);
+    sprite.globalCompositeOperation="destination-in";
+    sprite.drawImage(looseMask.canvas,0,0,54,108);
+    f.image=sprite.canvas;
+  }
+  const flights=[];
+  const rowY=(i,j)=>(j+.5)*cellH;
+  let previousFrame=-100;
+  function renderLetters(ms){
+    // El búfer de letras se actualiza por separado de las partículas.
+    if(ms-previousFrame<32)return;
+    previousFrame=ms;
+    sample.clearRect(0,0,nx,ny);
+    sample.drawImage(field.canvas,0,0,nx,ny);
+    const rgba=sample.getImageData(0,0,nx,ny).data;
+    data.fill(0);
+    for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+      const q=4*(j*nx+i),opacity=rgba[q+3]/255;
+      if(opacity<.08)continue;
+      const r=rgba[q],g=rgba[q+1],b=rgba[q+2];
+      const light=(.3*r+.59*g+.11*b)*opacity;
+      if(light<6)continue;
+      const material=r>g*1.65&&b>g*.76&&j>ny*.49?4:
+        b<g*.64&&g>r*.75?(j>ny*.56||g>r*1.17?1:2):
+        r>b*1.93&&r>g*1.09?3:0;
+      const seq=glyphs[material][light>118?2:light>52?1:0];
+      const cell=seq[(i+5*j)%seq.length];
+      const gain=Math.min(material===0?1.14:1.55,255/Math.max(r,g,b))*opacity;
+      const tone=material===0?clamp((light-140)/100,0,1):0;
+      const red=r*gain,green=(g+(r-g)*tone*.39)*gain,blue=(b+(r-b)*tone*.56)*gain;
+      let dest=(j*ch*ow+i*cw)*4,n=0;
+      for(let y=0;y<ch;y++){
+        for(let x=0;x<cw;x++){
+          const shade=cell[n++];
+          data[dest++]=red*shade;data[dest++]=green*shade;data[dest++]=blue*shade;data[dest++]=255;
+        }
+        dest+=(ow-cw)*4;
+      }
+    }
+    output.putImageData(pixels,0,0);
+  }
+  function travel(x,y,when,color){
+    const i=Math.round((x-36)/cellW),j=Math.floor(y/cellH);
+    const a=rand()*tau,dist=between(62,233);
+    const seq=tokens[color==="#ff4264"?4:color==="#b6c364"?1:color==="#ffb62f"?3:0][2];
+    flights.push({x:36+i*cellW,y:rowY(i,j),char:seq[(i+5*j)%seq.length],color,
+      vx:cos(a)*dist,vy:sin(a)*dist,end:when,span:between(.6,1.45)});
+  }
+  for(const f of blooms){
+    for(const v of f.petals){
+      for(let i=0;i<6;i++){
+        const d=f.r*(.2+i*.133),u=sin(v.a)*d,b=-cos(v.a)*d*f.tilt;
+        travel(f.x+u*cos(f.angle)-b*sin(f.angle),f.y+u*sin(f.angle)+b*cos(f.angle),
+          f.start+2.36*(v.delay+.16+.24*i/5),i?"#fff1d9":"#ffb62f");
+      }
+    }
+  }
+  for(const f of stems){
+    for(let i=0;i<28;i++){
+      const p=i/28;
+      travel(p<.5?f.foot+(f.neck-f.foot)*2*p:f.neck+(f.x-f.neck)*(2*p-1),
+        p<.5?f.end+(569-f.end)*2*p:569+(f.y-569)*(2*p-1),
+        .46+(f.t-3)*.39+2.25*p,"#b6c364");
+    }
+  }
+  for(let i=0;i<320;i++){
+    const p=rand(),side=i%2?1:-1,tail=i%3===0;
+    travel(318+side*p*(tail?108:130),570+(tail?p*199:between(-50,18)*p),
+      8+p*1.5+(tail?.3:0),"#ff4264");
+  }
+  flights.sort((a,b)=>a.end-b.end);
+  let first=0;
+  function flying(t){
+    while(first<flights.length&&flights[first].end<t)first++;
+    ctx.save();ctx.font=alphabet;ctx.textBaseline="middle";
+    for(let k=first;k<flights.length;k++){
+      const f=flights[k],p=(f.end-t)/f.span;
+      if(f.end-t>1.45)break;
+      if(p>1)continue;
+      ctx.save();
+      ctx.translate(f.x+p*p*(f.vx-p*f.vy),f.y+p*p*(f.vy+p*f.vx));
+      ctx.scale(1+1.6*p,1+1.6*p);
+      ctx.globalAlpha=ease((1-p)*2)*ease(p*10)*.88;
+      ctx.fillStyle=f.color;ctx.fillText(f.char,0,0);ctx.restore();
+    }
+    ctx.restore();
+  }
   let green=null,lit=false;
   return ms=>{
     const t=still?14:ms/1000;
@@ -355,6 +488,9 @@ function makeBouquet(){
       }
       ctx.globalAlpha=1;
     }
+    field.clearRect(0,0,568,960);
+    field.save();
+    field.translate(-36,0);
     if(t>6&&!green){
       const g=layer(592,960);g.translate(-24,30);greenery(g,10);green=g.canvas;
     }
@@ -365,8 +501,8 @@ function makeBouquet(){
       for(const piece of bow)g.drawImage(piece,-174,-84,348,350);
       lit=true;
     }
-    if(green)ctx.drawImage(green,24,-30,592,960);
-    else greenery(ctx,t);
+    if(green)field.drawImage(green,24,-30,592,960);
+    else greenery(field,t);
     for(const f of blooms){
       if(t<f.start)continue;
       if(!lit){
@@ -374,22 +510,29 @@ function makeBouquet(){
         halo(ctx,f.x,f.y,f.r*1.32,"#ffc46729");
         ctx.globalAlpha=1;
       }
-      flower(ctx,f,t);
+      flower(field,f,t);
     }
     const tie=ease((t-7.5)/2.3);
     if(tie&&!lit){
-      ctx.save();ctx.translate(318,570);ctx.rotate(-.017);
+      field.save();field.translate(318,570);field.rotate(-.017);
       const loop=ease((tie-.13)/.73),tail=ease((tie-.28)/.72),knot=ease(tie*4);
       function silk(i,sx,sy,alpha){
         if(!alpha)return;
-        ctx.save();ctx.scale(sx,sy);ctx.globalAlpha=alpha;
-        ctx.drawImage(bow[i],-174,-84,348,350);ctx.restore();
+        field.save();field.scale(sx,sy);field.globalAlpha=alpha;
+        field.drawImage(bow[i],-174,-84,348,350);field.restore();
       }
       silk(0,.48+.52*tail,tail,ease(3*tail));
       silk(1,loop,.35+.65*loop,ease(loop*4));
       silk(2,knot,1.1-.1*loop,knot);
-      ctx.restore();
+      field.restore();
     }
+    field.restore();
+    renderLetters(ms);
+    ctx.save();
+    ctx.globalCompositeOperation="lighter";
+    ctx.drawImage(output.canvas,36,0,568,960);
+    ctx.restore();
+    if(first<flights.length)flying(t);
     if(t>4){
       for(const s of stars){
         const a=Math.max(0,sin(s.p+t*s.v))**18*ease(t-s.start);
